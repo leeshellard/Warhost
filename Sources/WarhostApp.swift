@@ -1,0 +1,37 @@
+import SwiftUI
+import AppKit
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+}
+
+@main
+struct WarhostApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
+    @StateObject private var state = AppState()
+
+    var body: some Scene {
+        WindowGroup {
+            ContentView(state: state)
+                .frame(minWidth: 1100, minHeight: 700)
+        }
+        .commands {
+            CommandMenu("Battle") {
+                Button(state.running ? "Pause" : "Start") { state.toggleRun() }
+                    .keyboardShortcut(.return, modifiers: .command)
+                Button("Reset to Deployment") { state.reset() }
+                    .keyboardShortcut("r", modifiers: .command)
+                Button("Clear Field") { state.clear() }
+                    .keyboardShortcut(.delete, modifiers: .command)
+                Divider()
+                ForEach(Scenario.allCases) { s in
+                    Button(s.name) { state.load(s) }
+                }
+            }
+        }
+    }
+}
