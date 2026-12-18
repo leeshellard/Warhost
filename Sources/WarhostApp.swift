@@ -19,6 +19,7 @@ struct WarhostApp: App {
             ContentView(state: state)
                 .frame(minWidth: 1100, minHeight: 700)
         }
+        .windowStyle(HiddenTitleBarWindowStyle())
         .commands {
             CommandMenu("Battle") {
                 Button(state.running ? "Pause" : "Start") { state.toggleRun() }

@@ -1,26 +1,96 @@
 import SwiftUI
+import AppKit
 
-private let red = Color(red: 0.78, green: 0.20, blue: 0.16)
-private let blue = Color(red: 0.18, green: 0.38, blue: 0.78)
-private let panel = Color(red: 0.11, green: 0.11, blue: 0.13)
-private let card = Color(red: 0.16, green: 0.16, blue: 0.19)
-private let gold = Color(red: 0.92, green: 0.72, blue: 0.30)
+// MARK: - Palette
+
+private let red = Color(red: 0.90, green: 0.27, blue: 0.22)
+private let blue = Color(red: 0.25, green: 0.50, blue: 0.95)
+private let accent = Color(red: 1.00, green: 0.74, blue: 0.32)
+private let accentDeep = Color(red: 0.96, green: 0.52, blue: 0.20)
+private let hairline = Color.white.opacity(0.09)
+private let tile = Color.white.opacity(0.055)
+private let tileHover = Color.white.opacity(0.10)
 
 func teamColor(_ t: Int) -> Color { t == 0 ? red : blue }
+
+private let accentGradient = LinearGradient(gradient: Gradient(colors: [accent, accentDeep]),
+                                            startPoint: .topLeading, endPoint: .bottomTrailing)
+
+private func teamGradient(_ t: Int) -> LinearGradient {
+    let c = teamColor(t)
+    return LinearGradient(gradient: Gradient(colors: [c.opacity(1), c.opacity(0.72)]),
+                          startPoint: .topLeading, endPoint: .bottomTrailing)
+}
+
+// MARK: - Frosted glass
+
+struct Glass: NSViewRepresentable {
+    var material: NSVisualEffectView.Material = .hudWindow
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let v = NSVisualEffectView()
+        v.material = material
+        v.blendingMode = .withinWindow
+        v.state = .active
+        v.appearance = NSAppearance(named: .vibrantDark)
+        return v
+    }
+    func updateNSView(_ v: NSVisualEffectView, context: Context) { v.material = material }
+}
+
+private struct GlassPanel: ViewModifier {
+    var radius: CGFloat
+    func body(content: Content) -> some View {
+        content
+            .background(Glass().clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous)))
+            .background(RoundedRectangle(cornerRadius: radius, style: .continuous).fill(Color.black.opacity(0.18)))
+            .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous).stroke(hairline, lineWidth: 1))
+            .shadow(color: Color.black.opacity(0.35), radius: 18, x: 0, y: 8)
+    }
+}
+
+extension View {
+    fileprivate func glassPanel(_ radius: CGFloat = 18) -> some View { modifier(GlassPanel(radius: radius)) }
+}
+
+/// A plain button that brightens on hover and dips slightly when pressed.
+private struct SoftButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.97 : 1)
+            .opacity(configuration.isPressed ? 0.85 : 1)
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+    }
+}
+
+private struct Hoverable<Content: View>: View {
+    let content: (Bool) -> Content
+    @State private var hover = false
+    init(@ViewBuilder _ content: @escaping (Bool) -> Content) { self.content = content }
+    var body: some View {
+        content(hover).onHover { h in withAnimation(.easeOut(duration: 0.12)) { hover = h } }
+    }
+}
+
+// MARK: - Root
 
 struct ContentView: View {
     @ObservedObject var state: AppState
 
     var body: some View {
-        HStack(spacing: 0) {
+        ZStack(alignment: .topLeading) {
+            BattleViewport(state: state)
+                .edgesIgnoringSafeArea(.all)
+            Overlay(state: state, hud: state.hud)
+                .padding(.leading, 344)
             Sidebar(state: state)
-                .frame(width: 310)
-            ZStack {
-                BattleViewport(state: state)
-                Overlay(state: state, hud: state.hud)
-            }
+                .frame(width: 316)
+                .glassPanel(20)
+                .padding(.leading, 12)
+                .padding(.vertical, 12)
+                .padding(.top, 26)
         }
-        .background(panel)
+        .edgesIgnoringSafeArea(.all)
+        .background(Color.black)
         .preferredColorScheme(.dark)
     }
 }
@@ -32,71 +102,100 @@ struct Sidebar: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            header
+                .padding(.horizontal, 18).padding(.top, 18).padding(.bottom, 12)
+            teamPicker
+                .padding(.horizontal, 14).padding(.bottom, 12)
+            Rectangle().fill(hairline).frame(height: 1)
             ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    header
-                    teamPicker
-                    section("Faction") { factionGrid }
-                    section("Units") { unitList }
-                    section("Formation") { formation }
-                    section("Battlefield") { battlefield }
+                VStack(alignment: .leading, spacing: 20) {
+                    section("Faction", symbol: "flag.2.crossed.fill") { factionGrid }
+                    section("Units", symbol: "person.3.fill") { unitList }
+                    section("Formation", symbol: "square.grid.3x3.fill") { formation }
+                    section("Battlefield", symbol: "mountain.2.fill") { battlefield }
                 }
                 .padding(14)
             }
-            Divider()
-            controls
-                .padding(14)
         }
-        .background(panel)
     }
 
     private var header: some View {
-        HStack(alignment: .firstTextBaseline) {
-            Text("WARHOST")
-                .font(.system(size: 22, weight: .heavy, design: .serif))
-                .foregroundColor(gold)
-            Text("battle simulator")
-                .font(.system(size: 11, weight: .medium))
-                .foregroundColor(.secondary)
+        HStack(spacing: 10) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 9, style: .continuous).fill(accentGradient)
+                Image(systemName: "shield.lefthalf.fill")
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundColor(.black.opacity(0.75))
+            }
+            .frame(width: 34, height: 34)
+            .shadow(color: accentDeep.opacity(0.5), radius: 8, x: 0, y: 2)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Warhost")
+                    .font(.system(size: 19, weight: .bold, design: .rounded))
+                Text("Battle simulator")
+                    .font(.system(size: 11, weight: .medium, design: .rounded))
+                    .foregroundColor(.secondary)
+            }
             Spacer()
         }
     }
 
     private var teamPicker: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 4) {
             ForEach(0..<2) { t in
-                Button(action: { state.selectedTeam = t }) {
-                    HStack {
-                        Image(systemName: "flag.fill")
-                        Text(t == 0 ? "Red Army" : "Blue Army").fontWeight(.semibold)
+                let on = state.selectedTeam == t
+                Button(action: { withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { state.selectedTeam = t } }) {
+                    HStack(spacing: 6) {
+                        Circle().fill(teamColor(t)).frame(width: 8, height: 8)
+                            .shadow(color: teamColor(t), radius: on ? 4 : 0)
+                        Text(t == 0 ? "Red Army" : "Blue Army")
+                            .font(.system(size: 12, weight: .semibold, design: .rounded))
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 8)
-                    .background(teamColor(t).opacity(state.selectedTeam == t ? 1 : 0.25))
-                    .foregroundColor(.white)
-                    .cornerRadius(8)
-                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.white.opacity(state.selectedTeam == t ? 0.7 : 0), lineWidth: 1.5))
+                    .background(
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .fill(on ? teamColor(t).opacity(0.28) : Color.clear)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .stroke(on ? teamColor(t).opacity(0.8) : Color.clear, lineWidth: 1)
+                    )
+                    .foregroundColor(on ? .white : .secondary)
+                    .contentShape(Rectangle())
                 }
-                .buttonStyle(PlainButtonStyle())
+                .buttonStyle(SoftButtonStyle())
             }
         }
+        .padding(4)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.black.opacity(0.25)))
     }
 
     private var factionGrid: some View {
-        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 6) {
+        LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
             ForEach(Faction.allCases) { f in
-                Button(action: { state.select(faction: f) }) {
-                    VStack(spacing: 3) {
-                        Image(systemName: f.symbol).font(.system(size: 15))
-                        Text(f.name).font(.system(size: 10, weight: .semibold))
+                let on = state.selectedFaction == f
+                Button(action: { withAnimation(.easeOut(duration: 0.15)) { state.select(faction: f) } }) {
+                    Hoverable { hover in
+                        VStack(spacing: 5) {
+                            Image(systemName: f.symbol).font(.system(size: 16, weight: .semibold))
+                            Text(f.name).font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                                .lineLimit(1).minimumScaleFactor(0.8)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .background(
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 11, style: .continuous).fill(hover ? tileHover : tile)
+                                if on { RoundedRectangle(cornerRadius: 11, style: .continuous).fill(accentGradient) }
+                            }
+                        )
+                        .foregroundColor(on ? Color.black.opacity(0.82) : .primary)
+                        .shadow(color: on ? accentDeep.opacity(0.45) : .clear, radius: 8, x: 0, y: 3)
+                        .contentShape(Rectangle())
                     }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 7)
-                    .background(state.selectedFaction == f ? gold.opacity(0.9) : card)
-                    .foregroundColor(state.selectedFaction == f ? .black : .primary)
-                    .cornerRadius(7)
                 }
-                .buttonStyle(PlainButtonStyle())
+                .buttonStyle(SoftButtonStyle())
             }
         }
     }
@@ -105,100 +204,88 @@ struct Sidebar: View {
         VStack(spacing: 6) {
             ForEach(UnitCatalog.units(of: state.selectedFaction)) { u in
                 UnitRow(unit: u, selected: state.selectedUnit == u.id, team: state.selectedTeam)
-                    .onTapGesture { state.select(unit: u) }
+                    .onTapGesture { withAnimation(.easeOut(duration: 0.15)) { state.select(unit: u) } }
             }
         }
     }
 
     private var formation: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             Picker("", selection: $state.tool) {
-                Text("Place").tag(Tool.place)
-                Text("Erase").tag(Tool.erase)
+                Label("Place", systemImage: "plus.circle").tag(Tool.place)
+                Label("Erase", systemImage: "eraser").tag(Tool.erase)
             }
             .pickerStyle(SegmentedPickerStyle())
             .labelsHidden()
-            if state.tool == .place {
-                labeledSlider("Soldiers", value: $state.formationCount, range: 1...600, format: "%.0f")
-                labeledSlider("Columns", value: $state.formationColumns, range: 1...120, format: "%.0f")
-                Text("Click the ground to deploy. Drag to paint more blocks.")
-                    .font(.system(size: 10)).foregroundColor(.secondary)
-            } else {
-                labeledSlider("Radius", value: $state.eraseRadius, range: 2...40, format: "%.0f m")
-                Text("Click or drag to remove soldiers.")
-                    .font(.system(size: 10)).foregroundColor(.secondary)
+            VStack(spacing: 10) {
+                if state.tool == .place {
+                    labeledSlider("Soldiers", value: $state.formationCount, range: 1...600, format: "%.0f")
+                    labeledSlider("Columns", value: $state.formationColumns, range: 1...120, format: "%.0f")
+                } else {
+                    labeledSlider("Radius", value: $state.eraseRadius, range: 2...40, format: "%.0f m")
+                }
             }
+            .padding(12)
+            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(tile))
+            Text(state.tool == .place ? "Click the ground to deploy. Drag to paint more blocks." : "Click or drag to remove soldiers.")
+                .font(.system(size: 10.5)).foregroundColor(.secondary)
         }
     }
 
     private var battlefield: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Picker("Map", selection: $state.mapStyle) {
-                ForEach(MapStyle.allCases) { m in Text(m.name).tag(m) }
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                ForEach(MapStyle.allCases) { m in
+                    let on = state.mapStyle == m
+                    Button(action: { state.mapStyle = m }) {
+                        Text(m.name)
+                            .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                            .lineLimit(1).minimumScaleFactor(0.7)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 7)
+                            .background(Capsule().fill(on ? Color.white.opacity(0.9) : tile))
+                            .foregroundColor(on ? .black : .secondary)
+                    }
+                    .buttonStyle(SoftButtonStyle())
+                }
             }
             Menu {
                 ForEach(Scenario.allCases) { s in
                     Button(s.name) { state.load(s) }
                 }
             } label: {
-                Label("Load scenario…", systemImage: "map")
+                Label("Load a scenario", systemImage: "sparkles")
             }
+            .menuStyle(BorderlessButtonMenuStyle())
+            .padding(.horizontal, 12).padding(.vertical, 9)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(tile))
         }
     }
 
-    private var controls: some View {
-        VStack(spacing: 10) {
-            Button(action: { state.toggleRun() }) {
-                HStack {
-                    Image(systemName: state.running ? "pause.fill" : "play.fill")
-                    Text(state.running ? "Pause" : (state.started ? "Resume" : "Start Battle"))
-                        .fontWeight(.bold)
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 10)
-                .background(state.running ? Color.orange : Color.green.opacity(0.85))
-                .foregroundColor(.black)
-                .cornerRadius(9)
+    private func section<C: View>(_ title: String, symbol: String, @ViewBuilder _ content: () -> C) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Image(systemName: symbol).font(.system(size: 10, weight: .semibold)).foregroundColor(accent)
+                Text(title)
+                    .font(.system(size: 12, weight: .semibold, design: .rounded))
+                    .foregroundColor(.secondary)
             }
-            .buttonStyle(PlainButtonStyle())
-            HStack {
-                Button(action: { state.reset() }) { Label("Reset", systemImage: "arrow.counterclockwise") }
-                    .help("Return every soldier to the deployment you set up")
-                Spacer()
-                Button(action: { state.clear() }) { Label("Clear", systemImage: "trash") }
-                    .help("Remove every soldier")
-            }
-            HStack {
-                Text("Speed").font(.system(size: 11)).foregroundColor(.secondary)
-                Picker("", selection: $state.speed) {
-                    Text("¼×").tag(0.25)
-                    Text("½×").tag(0.5)
-                    Text("1×").tag(1.0)
-                    Text("2×").tag(2.0)
-                    Text("4×").tag(4.0)
-                }
-                .pickerStyle(SegmentedPickerStyle())
-                .labelsHidden()
-            }
-        }
-    }
-
-    private func section<C: View>(_ title: String, @ViewBuilder _ content: () -> C) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(title.uppercased())
-                .font(.system(size: 10, weight: .bold))
-                .foregroundColor(.secondary)
             content()
         }
     }
 
     private func labeledSlider(_ title: String, value: Binding<Double>, range: ClosedRange<Double>, format: String) -> some View {
-        HStack {
-            Text(title).font(.system(size: 11)).frame(width: 58, alignment: .leading)
+        VStack(spacing: 4) {
+            HStack {
+                Text(title).font(.system(size: 11, weight: .medium))
+                Spacer()
+                Text(String(format: format, value.wrappedValue))
+                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                    .foregroundColor(accent)
+            }
             Slider(value: value, in: range, step: 1)
-            Text(String(format: format, value.wrappedValue))
-                .font(.system(size: 11, design: .monospaced))
-                .frame(width: 46, alignment: .trailing)
+                .accentColor(accent)
         }
     }
 }
@@ -207,6 +294,7 @@ struct UnitRow: View {
     let unit: UnitType
     let selected: Bool
     let team: Int
+    @State private var hover = false
 
     private var roleSymbol: String {
         switch unit.role {
@@ -223,46 +311,54 @@ struct UnitRow: View {
     }
 
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
+        HStack(alignment: .top, spacing: 11) {
             ZStack {
-                Circle().fill(teamColor(team).opacity(0.85))
-                Image(systemName: roleSymbol).font(.system(size: 13, weight: .bold)).foregroundColor(.white)
+                RoundedRectangle(cornerRadius: 10, style: .continuous).fill(teamGradient(team))
+                Image(systemName: roleSymbol).font(.system(size: 14, weight: .bold)).foregroundColor(.white)
             }
-            .frame(width: 30, height: 30)
-            VStack(alignment: .leading, spacing: 2) {
+            .frame(width: 34, height: 34)
+            .shadow(color: teamColor(team).opacity(selected ? 0.6 : 0), radius: 6)
+            VStack(alignment: .leading, spacing: 3) {
                 HStack {
-                    Text(unit.name).font(.system(size: 13, weight: .semibold))
+                    Text(unit.name).font(.system(size: 13, weight: .semibold, design: .rounded))
                     Spacer()
-                    Text(unit.role.rawValue)
-                        .font(.system(size: 9, weight: .bold))
-                        .padding(.horizontal, 5).padding(.vertical, 2)
-                        .background(Color.white.opacity(0.1))
-                        .cornerRadius(4)
+                    Text(unit.role.rawValue.capitalized)
+                        .font(.system(size: 9, weight: .semibold, design: .rounded))
+                        .padding(.horizontal, 7).padding(.vertical, 2)
+                        .background(Capsule().fill(Color.white.opacity(0.08)))
+                        .foregroundColor(.secondary)
                 }
-                Text(unit.blurb).font(.system(size: 10)).foregroundColor(.secondary).lineLimit(2)
-                HStack(spacing: 6) {
-                    stat("heart.fill", Int(unit.stats.hp))
-                    stat("bolt.fill", Int(unit.stats.damage))
-                    stat("shield.lefthalf.fill", Int(unit.stats.armor * 100), suffix: "%")
-                    if unit.stats.projectile != nil { stat("scope", Int(unit.stats.range), suffix: "m") }
-                    stat("speedometer", Int(unit.stats.speed.rounded()))
+                Text(unit.blurb).font(.system(size: 10.5)).foregroundColor(.secondary).lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 8) {
+                    stat("heart.fill", Int(unit.stats.hp), color: Color(red: 0.95, green: 0.4, blue: 0.45))
+                    stat("bolt.fill", Int(unit.stats.damage), color: accent)
+                    stat("shield.lefthalf.fill", Int(unit.stats.armor * 100), suffix: "%", color: Color(red: 0.6, green: 0.75, blue: 0.95))
+                    if unit.stats.projectile != nil { stat("scope", Int(unit.stats.range), suffix: "m", color: Color(red: 0.6, green: 0.9, blue: 0.6)) }
+                    stat("hare.fill", Int(unit.stats.speed.rounded()), color: Color.white.opacity(0.6))
                 }
-                .padding(.top, 1)
+                .padding(.top, 2)
             }
         }
-        .padding(8)
-        .background(selected ? gold.opacity(0.18) : card)
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(selected ? gold : Color.clear, lineWidth: 1.5))
-        .cornerRadius(8)
+        .padding(10)
+        .background(
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                .fill(selected ? accent.opacity(0.14) : (hover ? tileHover : tile))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                .stroke(selected ? accent.opacity(0.85) : Color.clear, lineWidth: 1.2)
+        )
         .contentShape(Rectangle())
+        .onHover { h in withAnimation(.easeOut(duration: 0.12)) { hover = h } }
     }
 
-    private func stat(_ symbol: String, _ v: Int, suffix: String = "") -> some View {
-        HStack(spacing: 2) {
-            Image(systemName: symbol).font(.system(size: 8))
-            Text("\(v)\(suffix)").font(.system(size: 10, design: .monospaced)).fixedSize()
+    private func stat(_ symbol: String, _ v: Int, suffix: String = "", color: Color) -> some View {
+        HStack(spacing: 3) {
+            Image(systemName: symbol).font(.system(size: 8.5, weight: .bold)).foregroundColor(color)
+            Text("\(v)\(suffix)").font(.system(size: 10.5, weight: .medium, design: .rounded)).fixedSize()
+                .foregroundColor(Color.white.opacity(0.75))
         }
-        .foregroundColor(.secondary)
     }
 }
 
@@ -274,109 +370,252 @@ struct Overlay: View {
 
     var body: some View {
         ZStack {
-            VStack {
+            VStack(spacing: 10) {
                 scoreBar
                 if !state.started {
-                    Text("DEPLOYMENT — place your armies, then press Space or Start Battle")
-                        .font(.system(size: 11, weight: .semibold))
-                        .padding(.horizontal, 12).padding(.vertical, 6)
-                        .background(Color.black.opacity(0.45))
-                        .cornerRadius(6)
-                        .foregroundColor(.white)
+                    HStack(spacing: 8) {
+                        Circle().fill(accent).frame(width: 7, height: 7)
+                        Text("Deployment").font(.system(size: 11, weight: .bold, design: .rounded)).foregroundColor(accent)
+                        Text("Place your armies, then press Space or Start")
+                            .font(.system(size: 11, weight: .medium, design: .rounded))
+                            .foregroundColor(.white.opacity(0.85))
+                    }
+                    .padding(.horizontal, 14).padding(.vertical, 7)
+                    .glassPanel(14)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
                 }
                 Spacer()
-                HStack(alignment: .bottom) {
-                    if state.showHelp { help } else {
-                        Button(action: { state.showHelp = true }) { Image(systemName: "questionmark.circle") }
+                VStack(alignment: .leading, spacing: 10) {
+                    if state.showHelp { help }
+                    ZStack {
+                        transport
+                        HStack {
+                            Button(action: { withAnimation(.easeOut(duration: 0.18)) { state.showHelp.toggle() } }) {
+                                Image(systemName: "keyboard")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundColor(state.showHelp ? accent : .white)
+                                    .frame(width: 36, height: 36)
+                                    .glassPanel(12)
+                            }
+                            .buttonStyle(SoftButtonStyle())
+                            .help(state.showHelp ? "Hide controls" : "Show controls")
+                            Spacer()
+                            HStack(spacing: 10) {
+                                Label("\(hud.fps)", systemImage: "speedometer")
+                                Label("\(hud.redAlive + hud.blueAlive)", systemImage: "person.3.fill")
+                            }
+                            .font(.system(size: 11, weight: .semibold, design: .rounded))
+                            .foregroundColor(.white.opacity(0.75))
+                            .padding(.horizontal, 12).padding(.vertical, 8)
+                            .glassPanel(12)
+                            .help("Frames per second · soldiers alive")
+                        }
                     }
-                    Spacer()
-                    Text("\(hud.fps) fps · \(hud.redAlive + hud.blueAlive) alive")
-                        .font(.system(size: 10, design: .monospaced))
-                        .foregroundColor(.white.opacity(0.7))
-                        .padding(6)
-                        .background(Color.black.opacity(0.35))
-                        .cornerRadius(5)
                 }
             }
-            .padding(12)
+            .padding(.top, 14).padding(.trailing, 14).padding(.bottom, 14)
+            .animation(.easeOut(duration: 0.2), value: state.started)
 
             if let w = state.winner {
-                VStack(spacing: 10) {
-                    Text(w == 0 ? "RED ARMY WINS" : "BLUE ARMY WINS")
-                        .font(.system(size: 40, weight: .heavy, design: .serif))
-                        .foregroundColor(.white)
-                        .shadow(color: .black, radius: 6)
-                    Text("\(w == 0 ? hud.redAlive : hud.blueAlive) survivors · \(w == 0 ? hud.redKills : hud.blueKills) kills")
-                        .foregroundColor(.white.opacity(0.9))
-                    HStack {
-                        Button("Replay battle") { state.reset() }
-                        Button("Keep watching") { state.winner = -1 }
-                    }
-                }
-                .padding(28)
-                .background(teamColor(w).opacity(0.85))
-                .cornerRadius(14)
-                .opacity(w < 0 ? 0 : 1)
+                victory(w)
             }
 
             if let err = state.rendererError {
-                Text(err).padding().background(Color.red).cornerRadius(8)
+                Text(err).padding().glassPanel(12).foregroundColor(red)
             }
         }
+    }
+
+    // Floating playback controls
+    private var transport: some View {
+        HStack(spacing: 10) {
+            Button(action: { state.toggleRun() }) {
+                HStack(spacing: 7) {
+                    Image(systemName: state.running ? "pause.fill" : "play.fill")
+                    Text(state.running ? "Pause" : (state.started ? "Resume" : "Start Battle"))
+                }
+                .font(.system(size: 13, weight: .bold, design: .rounded))
+                .foregroundColor(.black.opacity(0.85))
+                .padding(.horizontal, 18).padding(.vertical, 10)
+                .background(
+                    Capsule().fill(state.running
+                        ? LinearGradient(gradient: Gradient(colors: [Color.white, Color(white: 0.82)]), startPoint: .top, endPoint: .bottom)
+                        : accentGradient)
+                )
+                .shadow(color: (state.running ? Color.white : accentDeep).opacity(0.4), radius: 10, x: 0, y: 3)
+            }
+            .buttonStyle(SoftButtonStyle())
+            .help("Start or pause (Space)")
+
+            iconButton("arrow.counterclockwise", help: "Return every soldier to the deployment you set up") { state.reset() }
+            iconButton("trash", help: "Remove every soldier") { state.clear() }
+
+            Rectangle().fill(hairline).frame(width: 1, height: 24)
+
+            HStack(spacing: 2) {
+                ForEach([0.25, 0.5, 1.0, 2.0, 4.0], id: \.self) { s in
+                    let on = state.speed == s
+                    Button(action: { withAnimation(.easeOut(duration: 0.12)) { state.speed = s } }) {
+                        Text(speedLabel(s))
+                            .font(.system(size: 11, weight: .bold, design: .rounded))
+                            .frame(width: 32, height: 26)
+                            .background(Capsule().fill(on ? Color.white.opacity(0.18) : Color.clear))
+                            .foregroundColor(on ? .white : .secondary)
+                    }
+                    .buttonStyle(SoftButtonStyle())
+                }
+            }
+            .help("Simulation speed")
+        }
+        .padding(6)
+        .padding(.trailing, 4)
+        .background(Glass().clipShape(Capsule()))
+        .background(Capsule().fill(Color.black.opacity(0.2)))
+        .overlay(Capsule().stroke(hairline, lineWidth: 1))
+        .shadow(color: Color.black.opacity(0.35), radius: 18, x: 0, y: 8)
+    }
+
+    private func speedLabel(_ s: Double) -> String {
+        switch s { case 0.25: return "¼×"; case 0.5: return "½×"; default: return "\(Int(s))×" }
+    }
+
+    private func iconButton(_ symbol: String, help: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Hoverable { hover in
+                Image(systemName: symbol)
+                    .font(.system(size: 13, weight: .semibold))
+                    .frame(width: 36, height: 36)
+                    .background(Circle().fill(hover ? tileHover : tile))
+                    .contentShape(Circle())
+            }
+        }
+        .buttonStyle(SoftButtonStyle())
+        .help(help)
     }
 
     private var scoreBar: some View {
         let total = max(hud.redAlive + hud.blueAlive, 1)
         let frac = CGFloat(hud.redAlive) / CGFloat(total)
-        return HStack(spacing: 10) {
+        return HStack(spacing: 14) {
             teamLabel(0, alive: hud.redAlive, start: hud.redStart, kills: hud.redKills)
             GeometryReader { g in
-                HStack(spacing: 0) {
-                    Rectangle().fill(red).frame(width: g.size.width * frac)
-                    Rectangle().fill(blue)
+                ZStack(alignment: .leading) {
+                    Capsule().fill(teamGradient(1))
+                    Capsule().fill(teamGradient(0))
+                        .frame(width: max(8, g.size.width * frac))
+                    Rectangle().fill(Color.white)
+                        .frame(width: 2, height: 14)
+                        .offset(x: max(8, g.size.width * frac) - 1)
+                        .shadow(color: .white, radius: 3)
                 }
-                .cornerRadius(4)
+                .frame(height: 8)
+                .frame(maxHeight: .infinity)
+                .animation(.easeOut(duration: 0.25), value: frac)
             }
-            .frame(height: 10)
+            .frame(height: 20)
             teamLabel(1, alive: hud.blueAlive, start: hud.blueStart, kills: hud.blueKills)
         }
-        .padding(.horizontal, 14).padding(.vertical, 8)
-        .background(Color.black.opacity(0.45))
-        .cornerRadius(10)
-        .frame(maxWidth: 640)
+        .padding(.horizontal, 18).padding(.vertical, 10)
+        .glassPanel(20)
+        .frame(maxWidth: 620)
     }
 
     private func teamLabel(_ t: Int, alive: Int, start: Int, kills: Int) -> some View {
-        VStack(alignment: t == 0 ? .leading : .trailing, spacing: 1) {
-            Text("\(alive)").font(.system(size: 18, weight: .bold, design: .monospaced)).foregroundColor(teamColor(t))
-            Text(state.started ? "of \(start) · \(kills) kills" : (t == 0 ? "Red" : "Blue"))
-                .font(.system(size: 9)).foregroundColor(.white.opacity(0.7))
+        VStack(alignment: t == 0 ? .leading : .trailing, spacing: 0) {
+            Text("\(alive)")
+                .font(.system(size: 20, weight: .bold, design: .rounded))
+                .foregroundColor(teamColor(t))
+            Text(state.started ? "of \(start) · \(kills) kills" : (t == 0 ? "Red Army" : "Blue Army"))
+                .font(.system(size: 9.5, weight: .medium, design: .rounded))
+                .foregroundColor(.white.opacity(0.6))
         }
-        .frame(width: 110, alignment: t == 0 ? .leading : .trailing)
+        .frame(width: 104, alignment: t == 0 ? .leading : .trailing)
     }
 
     private var help: some View {
-        VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: 7) {
             HStack {
-                Text("CONTROLS").font(.system(size: 9, weight: .bold))
+                Text("Controls").font(.system(size: 12, weight: .bold, design: .rounded))
                 Spacer()
-                Button(action: { state.showHelp = false }) { Image(systemName: "xmark") }
-                    .buttonStyle(PlainButtonStyle())
+                Button(action: { withAnimation { state.showHelp = false } }) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 9, weight: .bold))
+                        .frame(width: 20, height: 20)
+                        .background(Circle().fill(tile))
+                }
+                .buttonStyle(SoftButtonStyle())
             }
             Group {
-                Text("Click / drag — deploy or erase")
-                Text("Right-drag or ⌃-drag — rotate camera")
-                Text("⌥-drag, middle-drag, 2-finger scroll — pan")
-                Text("WASD / arrows — move · Q E — turn · R F — tilt")
-                Text("Scroll wheel, pinch, Z X — zoom")
-                Text("Space — start / pause · 1 2 — pick army · C — cinematic")
+                helpRow("Click / drag", "Deploy or erase")
+                helpRow("Right-drag", "Rotate camera")
+                helpRow("⌥-drag · 2 fingers", "Pan")
+                helpRow("W A S D", "Move")
+                helpRow("Q E · R F", "Turn · tilt")
+                helpRow("Scroll · pinch", "Zoom")
+                helpRow("Space", "Start / pause")
+                helpRow("1 · 2", "Pick army")
+                helpRow("C", "Cinematic camera")
             }
-            .font(.system(size: 10))
         }
-        .foregroundColor(.white.opacity(0.85))
-        .padding(10)
-        .frame(width: 290)
-        .background(Color.black.opacity(0.5))
-        .cornerRadius(8)
+        .foregroundColor(.white.opacity(0.9))
+        .padding(14)
+        .frame(width: 250)
+        .glassPanel(16)
+        .transition(.opacity.combined(with: .scale(scale: 0.95, anchor: .bottomLeading)))
+    }
+
+    private func helpRow(_ key: String, _ what: String) -> some View {
+        HStack {
+            Text(key)
+                .font(.system(size: 10, weight: .semibold, design: .rounded))
+                .padding(.horizontal, 6).padding(.vertical, 2)
+                .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(Color.white.opacity(0.1)))
+            Spacer()
+            Text(what).font(.system(size: 10.5)).foregroundColor(.secondary)
+        }
+    }
+
+    private func victory(_ w: Int) -> some View {
+        VStack(spacing: 14) {
+            Image(systemName: "crown.fill")
+                .font(.system(size: 30, weight: .bold))
+                .foregroundColor(accent)
+                .shadow(color: accent.opacity(0.6), radius: 10)
+            Text(w == 0 ? "Red Army wins" : "Blue Army wins")
+                .font(.system(size: 34, weight: .heavy, design: .rounded))
+                .foregroundColor(.white)
+            HStack(spacing: 18) {
+                Label("\(w == 0 ? hud.redAlive : hud.blueAlive) survivors", systemImage: "person.3.fill")
+                Label("\(w == 0 ? hud.redKills : hud.blueKills) kills", systemImage: "bolt.fill")
+            }
+            .font(.system(size: 12, weight: .semibold, design: .rounded))
+            .foregroundColor(.white.opacity(0.8))
+            HStack(spacing: 10) {
+                Button(action: { state.reset() }) {
+                    Label("Replay battle", systemImage: "arrow.counterclockwise")
+                        .font(.system(size: 12, weight: .bold, design: .rounded))
+                        .foregroundColor(.black.opacity(0.85))
+                        .padding(.horizontal, 16).padding(.vertical, 9)
+                        .background(Capsule().fill(accentGradient))
+                }
+                .buttonStyle(SoftButtonStyle())
+                Button(action: { state.winner = -1 }) {
+                    Text("Keep watching")
+                        .font(.system(size: 12, weight: .semibold, design: .rounded))
+                        .padding(.horizontal, 16).padding(.vertical, 9)
+                        .background(Capsule().fill(Color.white.opacity(0.12)))
+                }
+                .buttonStyle(SoftButtonStyle())
+            }
+            .padding(.top, 4)
+        }
+        .padding(.horizontal, 36).padding(.vertical, 28)
+        .background(
+            RoundedRectangle(cornerRadius: 26, style: .continuous)
+                .fill(LinearGradient(gradient: Gradient(colors: [teamColor(w).opacity(0.45), Color.clear]), startPoint: .top, endPoint: .bottom))
+        )
+        .glassPanel(26)
+        .opacity(w < 0 ? 0 : 1)
+        .allowsHitTesting(w >= 0)
     }
 }

@@ -2,6 +2,8 @@
 
 A native macOS mass-battle simulator written in Swift and Metal. Thousands of soldiers, ten factions, from medieval knights to tanks, robots, aliens and dragons.
 
+![Warhost interface](screenshots/interface.jpg)
+
 ![Swordsmen advancing](screenshots/swordsmen-advance.jpg)
 
 ## Factions
