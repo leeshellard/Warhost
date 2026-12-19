@@ -400,6 +400,15 @@ struct Overlay: View {
                             .buttonStyle(SoftButtonStyle())
                             .help(state.showHelp ? "Hide controls" : "Show controls")
                             Spacer()
+                            Button(action: { withAnimation(.easeOut(duration: 0.18)) { state.showRoster.toggle() } }) {
+                                Image(systemName: "chart.bar.fill")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundColor(state.showRoster ? accent : .white)
+                                    .frame(width: 36, height: 36)
+                                    .glassPanel(12)
+                            }
+                            .buttonStyle(SoftButtonStyle())
+                            .help(state.showRoster ? "Hide troop chart" : "Show troop chart")
                             HStack(spacing: 10) {
                                 Label("\(hud.fps)", systemImage: "speedometer")
                                 Label("\(hud.redAlive + hud.blueAlive)", systemImage: "person.3.fill")
@@ -415,6 +424,20 @@ struct Overlay: View {
             }
             .padding(.top, 14).padding(.trailing, 14).padding(.bottom, 14)
             .animation(.easeOut(duration: 0.2), value: state.started)
+
+            if state.showRoster && !hud.roster.isEmpty {
+                VStack {
+                    HStack {
+                        Spacer()
+                        RosterPanel(hud: hud, onClose: { withAnimation(.easeOut(duration: 0.18)) { state.showRoster = false } })
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.top, state.started ? 84 : 120)
+                .padding(.trailing, 14)
+                .padding(.bottom, 70)
+                .transition(.opacity.combined(with: .move(edge: .trailing)))
+            }
 
             if let w = state.winner {
                 victory(w)
@@ -617,5 +640,109 @@ struct Overlay: View {
         .glassPanel(26)
         .opacity(w < 0 ? 0 : 1)
         .allowsHitTesting(w >= 0)
+    }
+}
+
+// MARK: - Troop chart
+
+/// Two-sided bar chart: red survivors grow to the left, blue to the right.
+/// The faint bar behind each shows how many that army started with.
+struct RosterPanel: View {
+    @ObservedObject var hud: HudModel
+    let onClose: () -> Void
+
+    var body: some View {
+        let peak = max(1, hud.roster.map { max($0.start[0], $0.start[1]) }.max() ?? 1)
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Image(systemName: "chart.bar.fill").font(.system(size: 10, weight: .semibold)).foregroundColor(accent)
+                Text("Troops remaining").font(.system(size: 12, weight: .bold, design: .rounded))
+                Spacer()
+                Button(action: onClose) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 9, weight: .bold))
+                        .frame(width: 20, height: 20)
+                        .background(Circle().fill(tile))
+                }
+                .buttonStyle(SoftButtonStyle())
+            }
+            HStack {
+                legend(0); Spacer(); legend(1)
+            }
+            ScrollView(showsIndicators: false) {
+                VStack(spacing: 9) {
+                    ForEach(hud.roster) { r in
+                        RosterRow(entry: r, peak: peak)
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+        }
+        .padding(14)
+        .frame(width: 262)
+        .fixedSize(horizontal: false, vertical: true)
+        .glassPanel(18)
+    }
+
+    private func legend(_ t: Int) -> some View {
+        HStack(spacing: 5) {
+            if t == 1 { Spacer(minLength: 0) }
+            Circle().fill(teamColor(t)).frame(width: 7, height: 7)
+            Text(t == 0 ? "Red" : "Blue")
+                .font(.system(size: 10, weight: .semibold, design: .rounded))
+                .foregroundColor(.secondary)
+        }
+    }
+}
+
+private struct RosterRow: View {
+    let entry: RosterEntry
+    let peak: Int
+
+    var body: some View {
+        let unit = UnitCatalog.all[entry.id]
+        return VStack(spacing: 4) {
+            HStack(spacing: 5) {
+                Text("\(entry.alive[0])")
+                    .font(.system(size: 11, weight: .bold, design: .rounded))
+                    .foregroundColor(entry.start[0] > 0 ? red : .secondary)
+                    .frame(width: 40, alignment: .leading)
+                Spacer(minLength: 0)
+                Text(unit.name)
+                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+                Text("\(entry.alive[1])")
+                    .font(.system(size: 11, weight: .bold, design: .rounded))
+                    .foregroundColor(entry.start[1] > 0 ? blue : .secondary)
+                    .frame(width: 40, alignment: .trailing)
+            }
+            GeometryReader { g in
+                let half = (g.size.width - 2) / 2
+                HStack(spacing: 2) {
+                    bar(team: 0, width: half)
+                    bar(team: 1, width: half)
+                }
+            }
+            .frame(height: 7)
+        }
+        .animation(.easeOut(duration: 0.25), value: entry)
+        .help(rowHelp(unit.name))
+    }
+
+    private func bar(team t: Int, width: CGFloat) -> some View {
+        let startW = width * CGFloat(entry.start[t]) / CGFloat(peak)
+        let aliveW = width * CGFloat(entry.alive[t]) / CGFloat(peak)
+        return ZStack(alignment: t == 0 ? .trailing : .leading) {
+            Capsule().fill(Color.white.opacity(0.04))
+            Capsule().fill(teamColor(t).opacity(0.22)).frame(width: startW)
+            Capsule().fill(teamGradient(t)).frame(width: aliveW)
+                .shadow(color: teamColor(t).opacity(0.5), radius: 3)
+        }
+        .frame(width: width)
+    }
+
+    private func rowHelp(_ name: String) -> String {
+        "\(name): Red \(entry.alive[0]) of \(entry.start[0]) · Blue \(entry.alive[1]) of \(entry.start[1])"
     }
 }

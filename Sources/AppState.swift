@@ -10,6 +10,14 @@ final class HudModel: ObservableObject {
     @Published var redStart = 0
     @Published var blueStart = 0
     @Published var fps = 0
+    /// Survivors per unit type, for the troop chart.
+    @Published var roster: [RosterEntry] = []
+}
+
+struct RosterEntry: Identifiable, Equatable {
+    let id: Int            // unit type index
+    var alive: [Int]       // [red, blue]
+    var start: [Int]       // [red, blue] at the start of the battle
 }
 
 final class AppState: ObservableObject {
@@ -31,6 +39,8 @@ final class AppState: ObservableObject {
     @Published var started = false
     @Published var winner: Int? = nil
     @Published var showHelp = true
+    @Published var showRoster = true
+    private var rosterStart: [[Int]] = [[], []]
     @Published var rendererError: String?
 
     var mouseInsideIsOrbiting = false
@@ -77,11 +87,39 @@ final class AppState: ObservableObject {
         if hud.redKills != b.kills[0] { hud.redKills = b.kills[0] }
         if hud.blueKills != b.kills[1] { hud.blueKills = b.kills[1] }
         if !game.started { snapshotStart() }
+        refreshRoster()
+    }
+
+    /// Count living soldiers of each unit type, per team.
+    private func countByType() -> [[Int]] {
+        let b = game.battle
+        let n = b.types.count
+        var c = [[Int]](repeating: [Int](repeating: 0, count: n), count: 2)
+        for i in 0..<b.count where b.alive[i] {
+            let t = Int(b.team[i]), k = Int(b.kind[i])
+            if t < 2 && k < n { c[t][k] += 1 }
+        }
+        return c
+    }
+
+    private func refreshRoster() {
+        let c = countByType()
+        let n = c[0].count
+        if rosterStart[0].count != n { rosterStart = c }
+        var rows: [RosterEntry] = []
+        for k in 0..<n {
+            let s = [max(rosterStart[0][k], c[0][k]), max(rosterStart[1][k], c[1][k])]
+            if s[0] + s[1] == 0 { continue }
+            rows.append(RosterEntry(id: k, alive: [c[0][k], c[1][k]], start: s))
+        }
+        rows.sort { ($0.start[0] + $0.start[1], $1.id) > ($1.start[0] + $1.start[1], $0.id) }
+        if rows != hud.roster { hud.roster = rows }
     }
 
     private func snapshotStart() {
         hud.redStart = game.battle.aliveCount[0]
         hud.blueStart = game.battle.aliveCount[1]
+        rosterStart = countByType()
     }
 
     private func syncRunState() {
