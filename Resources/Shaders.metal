@@ -98,6 +98,14 @@ static float3 applyFog(float3 col, float3 world, constant Uniforms& u) {
     return mix(col, fogCol, clamp(f, 0.0, 1.0));
 }
 
+// Battlefield scar map: R = trampled mud, G = scorch, B = blood (see ScarMap.swift).
+constant float SCAR_HALF = 180.0;
+static float3 scarAt(texture2d<float> st, sampler s, float2 xz) {
+    float2 uv = (xz + SCAR_HALF) / (2.0 * SCAR_HALF);
+    if (any(uv < 0.0) || any(uv > 1.0)) return float3(0.0);
+    return st.sample(s, uv, level(0.0)).rgb;
+}
+
 static float3 lighting(float3 base, float3 n, float3 world, float shadow, constant Uniforms& u) {
     float ndl = max(dot(n, u.sunDir.xyz), 0.0);
     float3 sun = toLinear(u.sunColor.rgb) * u.sunDir.w * ndl * shadow;
@@ -377,7 +385,9 @@ vertex float4 terrain_shadow_vertex(uint vid [[vertex_id]], const device Terrain
 fragment float4 terrain_fragment(TerrainOut in [[stage_in]],
                                  constant Uniforms& u [[buffer(0)]],
                                  depth2d<float> shadowMap [[texture(0)]],
-                                 sampler shadowSampler [[sampler(0)]]) {
+                                 texture2d<float> scarTex [[texture(1)]],
+                                 sampler shadowSampler [[sampler(0)]],
+                                 sampler linearSampler [[sampler(1)]]) {
     float3 n = normalize(in.normal);
     float2 xz = in.world.xz;
     float slope = 1.0 - n.y;
@@ -402,8 +412,27 @@ fragment float4 terrain_fragment(TerrainOut in [[stage_in]],
         col = mix(col, float3(0.92, 0.95, 1.0), (1.0 - rockMask) * smoothstep(0.35, 0.6, n1 + n3 * 0.2) * 0.5);
     }
 
+    // the battle's marks on the ground
+    float3 sc = scarAt(scarTex, linearSampler, xz);
+    float breakup = (vnoise(xz * 3.1) - 0.5) * 0.5 + (n4 - 0.5) * 0.3;
+    float mud = smoothstep(0.08, 0.55, sc.r + breakup * 0.35);
+    // churned ruts: fine streaky noise, darker and wetter than the natural dirt patches
+    float ruts = vnoise(xz * float2(9.0, 2.5)) * 0.5 + vnoise(xz * float2(2.5, 9.0)) * 0.5;
+    float3 mudCol = toLinear(u.dirt.rgb) * float3(0.42, 0.36, 0.30) * (0.65 + 0.6 * ruts);
+    col = mix(col, mudCol, mud * 0.92);
+    float scorch = smoothstep(0.06, 0.6, sc.g + breakup * 0.3);
+    col = mix(col, float3(0.022, 0.019, 0.017) * (0.7 + 0.6 * n3), scorch * 0.93);
+    float blood = smoothstep(0.1, 0.7, sc.b + breakup * 0.3);
+    col = mix(col, float3(0.10, 0.008, 0.006) * (0.8 + 0.4 * n4), blood * 0.75);
+
     float sh = shadowFactor(in.lightPos, shadowMap, shadowSampler, u.params.x, u.params.w);
     float3 lit = lighting(col, n, in.world, sh, u);
+    // wet mud and blood catch a little light
+    float3 V = normalize(u.cameraPos.xyz - in.world);
+    float spec = pow(max(dot(n, normalize(V + u.sunDir.xyz)), 0.0), 40.0);
+    lit += toLinear(u.sunColor.rgb) * u.sunDir.w * spec * (mud * 0.08 + blood * 0.15) * sh;
+    // embers glow in fresh scorch marks
+    lit += float3(1.8, 0.45, 0.08) * smoothstep(0.85, 1.0, sc.g) * smoothstep(0.55, 0.9, vnoise(xz * 2.3 + u.cameraPos.w * 0.4)) * 0.6;
 
     if (style == 4) {
         // glowing lava cracks in the ash
@@ -459,7 +488,7 @@ fragment float4 sky_fragment(SkyOut in [[stage_in]], constant Uniforms& u [[buff
     float3 sunC = toLinear(u.sunColor.rgb);
     col += sunC * pow(sd, 900.0) * 30.0;
     col += sunC * pow(sd, 12.0) * 0.35;
-    return float4(col * 1.6, 1.0);
+    return float4(col * 1.6, 0.0);   // alpha 0 marks sky for the light shafts
 }
 
 // ---------------------------------------------------------------- particles
@@ -469,6 +498,8 @@ struct ParticleOut {
     float2 uv;
     float4 color;
     float additive;
+    float seed;
+    float age;
     float3 world;
 };
 
@@ -484,6 +515,8 @@ vertex ParticleOut particle_vertex(uint vid [[vertex_id]], uint iid [[instance_i
     o.uv = c;
     o.color = p.color;
     o.additive = p.extra.x;
+    o.seed = p.extra.y;
+    o.age = p.extra.z;
     o.world = wp;
     return o;
 }
@@ -491,13 +524,22 @@ vertex ParticleOut particle_vertex(uint vid [[vertex_id]], uint iid [[instance_i
 fragment float4 particle_fragment(ParticleOut in [[stage_in]], constant Uniforms& u [[buffer(0)]]) {
     float d = length(in.uv);
     if (d > 1.0) discard_fragment();
-    float soft = in.additive > 0.5 ? pow(1.0 - d, 1.6) : 1.0 - smoothstep(0.35, 1.0, d);
+    float soft;
     float3 col = toLinear(in.color.rgb);
     if (in.additive > 0.5) {
+        soft = pow(1.0 - d, 1.6);
         col *= 5.0;
     } else {
-        float3 amb = toLinear(u.hemiSky.rgb) * 0.6 + toLinear(u.sunColor.rgb) * u.sunDir.w * 0.35;
-        col *= amb;
+        // billowy puff: noisy edge that slowly churns, lit from the sun's side
+        float ang = in.seed * 6.2831 + in.age * 0.6;
+        float2 ruv = float2(in.uv.x * cos(ang) - in.uv.y * sin(ang), in.uv.x * sin(ang) + in.uv.y * cos(ang));
+        float nz = vnoise(ruv * 2.3 + in.seed * 37.0) * 0.6 + vnoise(ruv * 5.1 + in.seed * 11.0) * 0.4;
+        soft = 1.0 - smoothstep(0.15, 1.0, d + (nz - 0.5) * 0.6);
+        float3 toCam = normalize(u.cameraPos.xyz - in.world);
+        float3 nrm = normalize(u.camRight.xyz * in.uv.x + u.camUp.xyz * in.uv.y + toCam * sqrt(max(0.0, 1.0 - d * d)));
+        float sunSide = 0.55 + 0.45 * dot(nrm, u.sunDir.xyz);
+        float3 amb = toLinear(u.hemiSky.rgb) * 0.55 + toLinear(u.sunColor.rgb) * u.sunDir.w * 0.42 * sunSide;
+        col *= amb * (0.85 + 0.3 * nz);
         col = applyFog(col, in.world, u);
     }
     float a = clamp(in.color.a * soft, 0.0, 1.0);
@@ -536,6 +578,7 @@ vertex GrassOut grass_vertex(uint vid [[vertex_id]], uint iid [[instance_id]],
                              constant Uniforms& u [[buffer(2)]],
                              constant GrassParams& g [[buffer(3)]],
                              texture2d<float> hm [[texture(0)]],
+                             texture2d<float> scarTex [[texture(1)]],
                              sampler hs [[sampler(0)]]) {
     GrassOut o;
     float gridN = g.origin.w;
@@ -560,7 +603,11 @@ vertex GrassOut grass_vertex(uint vid [[vertex_id]], uint iid [[instance_id]],
     float keep = step(r3, g.terrain.z * (0.35 + clump)) * (1.0 - smoothstep(0.35, 0.6, slope));
     // dirt patches on the terrain get no grass
     keep *= 1.0 - smoothstep(0.58, 0.68, patch * 0.7 + fbm3(root * 0.18 + 31.0) * 0.45);
-    float bladeH = g.tint.w * (0.55 + r2 * 0.8) * fade * keep;
+    // trampled, burnt and bloodied ground
+    float3 sc = scarAt(scarTex, hs, root);
+    float flatten = smoothstep(0.04, 0.45, sc.r) ;
+    float burnt = smoothstep(0.04, 0.35, sc.g);
+    float bladeH = g.tint.w * (0.55 + r2 * 0.8) * fade * keep * (1.0 - flatten * 0.85) * (1.0 - burnt);
 
     // 3 blades per tuft, 3 verts each
     uint blade = vid / 3, corner = vid % 3;
@@ -584,6 +631,8 @@ vertex GrassOut grass_vertex(uint vid [[vertex_id]], uint iid [[instance_id]],
     float3 green = mix(toLinear(u.grassA.rgb), toLinear(u.grassB.rgb), smoothstep(0.3, 0.72, patch));
     green = mix(green, g.tint.rgb, 0.25 + 0.3 * r2);
     o.color = green * (0.8 + r3 * 0.4);
+    o.color = mix(o.color, o.color * float3(0.55, 0.5, 0.35), flatten * 0.6);       // crushed, browner
+    o.color = mix(o.color, float3(0.12, 0.01, 0.008), smoothstep(0.1, 0.7, sc.b) * 0.6);
     o.tipness = tip;
     o.lightPos = u.lightViewProj * float4(p, 1.0);
     return o;
@@ -668,16 +717,42 @@ fragment float4 bloom_up(FSOut in [[stage_in]], texture2d<float> src [[texture(0
     return float4(c / 16.0, 1.0);
 }
 
+// Light shafts: march from each pixel towards the sun on screen, collecting bright sky
+// (alpha 0 in the scene) — soldiers, trees and smoke in between cast the dark streaks.
+fragment float4 shafts_fragment(FSOut in [[stage_in]], texture2d<float> src [[texture(0)]], sampler s [[sampler(0)]],
+                                constant float4& p [[buffer(0)]]) {
+    int n = int(p.z);
+    if (n <= 0 || p.w <= 0.0) return float4(0.0);
+    float2 delta = (p.xy - in.uv) / float(n);
+    float2 uv = in.uv;
+    float decay = 1.0;
+    float3 acc = float3(0.0);
+    float jitter = fract(sin(dot(in.uv, float2(12.9898, 78.233))) * 43758.5453);
+    uv += delta * jitter * 0.35;
+    for (int i = 0; i < n; i++) {
+        uv += delta;
+        float4 c = src.sample(s, uv);
+        acc += min(c.rgb, float3(6.0)) * (1.0 - c.a) * decay;
+        decay *= 0.955;
+    }
+    // stronger close to the sun
+    float near = exp(-length(p.xy - in.uv) * 2.4);
+    return float4(acc / float(n) * p.w * near, 1.0);
+}
+
 fragment float4 composite_fragment(FSOut in [[stage_in]],
                                    texture2d<float> hdr [[texture(0)]],
                                    texture2d<float> bloom [[texture(1)]],
+                                   texture2d<float> shafts [[texture(2)]],
                                    sampler s [[sampler(0)]],
                                    constant float4& p [[buffer(0)]]) {
     float3 c = hdr.sample(s, in.uv).rgb;
     float3 b = bloom.sample(s, in.uv).rgb;
+    float3 r = shafts.sample(s, in.uv).rgb;
     if (any(isnan(c))) c = float3(0.0);
     if (any(isnan(b))) b = float3(0.0);
-    c += b * p.x;
+    if (any(isnan(r))) r = float3(0.0);
+    c += b * p.x + r;
     c *= p.y; // exposure
     float3 t = aces(c);
     // colour grade: gentle S-curve contrast, saturation, warm highlights / cool shadows

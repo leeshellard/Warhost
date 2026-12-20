@@ -57,6 +57,11 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var downPipeline: MTLRenderPipelineState!
     private var upPipeline: MTLRenderPipelineState!
     private var compositePipeline: MTLRenderPipelineState!
+    private var shaftsPipeline: MTLRenderPipelineState!
+    private var shaftsTex: MTLTexture?
+    private var scarTexture: MTLTexture!
+    private var scarVersion = -1
+    private var scarUploadTime: Double = 0
     private var linearSampler: MTLSamplerState!
     private var heightTexture: MTLTexture!
     private var hdrMSAA: MTLTexture?
@@ -131,7 +136,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         view.colorPixelFormat = .bgra8Unorm_srgb
         view.depthStencilPixelFormat = .invalid
         view.sampleCount = 1
-        view.framebufferOnly = true
+        view.framebufferOnly = false   // lets the screenshot button read the finished frame
         view.clearColor = MTLClearColor(red: 0.5, green: 0.6, blue: 0.7, alpha: 1)
         view.preferredFramesPerSecond = 120
 
@@ -186,6 +191,10 @@ final class Renderer: NSObject, MTKViewDelegate {
         up.colorAttachments[0].destinationAlphaBlendFactor = .one
         upPipeline = try device.makeRenderPipelineState(descriptor: up)
         compositePipeline = try device.makeRenderPipelineState(descriptor: postDesc("composite_fragment", format: view.colorPixelFormat))
+        shaftsPipeline = try device.makeRenderPipelineState(descriptor: postDesc("shafts_fragment", format: hdrFormat))
+        let sd2 = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: ScarMap.res, height: ScarMap.res, mipmapped: false)
+        sd2.usage = .shaderRead
+        scarTexture = device.makeTexture(descriptor: sd2)
         let ls = MTLSamplerDescriptor()
         ls.minFilter = .linear
         ls.magFilter = .linear
@@ -263,6 +272,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// Apply the chosen graphics quality: MSAA level, shadow map size (resolution and grass are read per frame).
     private func applyQuality() {
         let q = game.state?.quality ?? .high
+        game.battle.effectScale = q.effectScale
         if q == quality && msaa == q.msaa && shadowSize == q.shadowMapSize { return }
         quality = q
         if msaa != q.msaa {
@@ -280,7 +290,11 @@ final class Renderer: NSObject, MTKViewDelegate {
         let a: float4, b: float4, c: float4, d: float4, e: float4, f: float4
     }
 
+    private var meshCatalogVersion = UnitCatalog.version
+
     private func buildMeshes() {
+        meshRanges.removeAll()
+        meshCatalogVersion = UnitCatalog.version
         var all: [MeshVertex] = []
         var indices: [UInt32] = []
         // Share identical corners between triangles so the GPU transforms each one once.
@@ -367,6 +381,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
 
     func draw(in view: MTKView) {
+        if meshCatalogVersion != UnitCatalog.version { buildMeshes() }
         let now = CACurrentMediaTime()
         let dt = Float(now - lastTime)
         lastTime = now
@@ -386,6 +401,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         game.state?.refreshCounts(force: false)
         ensureTerrain()
         applyQuality()
+        uploadScars(now: now)
 
         semaphore.wait()
         frameIndex = (frameIndex + 1) % framesInFlight
@@ -440,7 +456,9 @@ final class Renderer: NSObject, MTKViewDelegate {
         enc.setVertexBuffer(uniformBuffers[frameIndex], offset: 0, index: 2)
         enc.setFragmentBuffer(uniformBuffers[frameIndex], offset: 0, index: 0)
         enc.setFragmentTexture(shadowMap, index: 0)
+        enc.setFragmentTexture(scarTexture, index: 1)
         enc.setFragmentSamplerState(shadowSampler, index: 0)
+        enc.setFragmentSamplerState(linearSampler, index: 1)
 
         enc.setDepthStencilState(depthAlways)
         enc.setRenderPipelineState(skyPipeline)
@@ -468,6 +486,10 @@ final class Renderer: NSObject, MTKViewDelegate {
         enc.endEncoding()
 
         encodeBloom(cmd, source: hdrResolved)
+        let shaftParams = sunShaftParams(view)
+        if let st = shaftsTex {
+            postPass(cmd, target: st, load: false, pipeline: shaftsPipeline, source: hdrResolved, params: shaftParams)
+        }
 
         // --- composite to the screen
         guard let drawable = view.currentDrawable, let screenRP = view.currentRenderPassDescriptor else { cmd.commit(); return }
@@ -476,14 +498,52 @@ final class Renderer: NSObject, MTKViewDelegate {
             ce.setRenderPipelineState(compositePipeline)
             ce.setFragmentTexture(hdrResolved, index: 0)
             ce.setFragmentTexture(bloomMips.first ?? hdrResolved, index: 1)
+            ce.setFragmentTexture(shaftsTex ?? hdrResolved, index: 2)
             ce.setFragmentSamplerState(linearSampler, index: 0)
             var post = float4(0.55, 1.0, 1.12, 0.85)
             ce.setFragmentBytes(&post, length: 16, index: 0)
             ce.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             ce.endEncoding()
         }
+        if captureRequested {
+            captureRequested = false
+            capture(drawable.texture, cmd)
+        }
         cmd.present(drawable)
         cmd.commit()
+    }
+
+    // MARK: - Screenshots
+
+    /// Set to grab the next finished frame (without the interface) as a PNG.
+    var captureRequested = false
+
+    private func capture(_ tex: MTLTexture, _ cmd: MTLCommandBuffer) {
+        let w = tex.width, h = tex.height, row = w * 4
+        guard let buf = device.makeBuffer(length: row * h, options: .storageModeShared),
+              let blit = cmd.makeBlitCommandEncoder() else { return }
+        blit.copy(from: tex, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0),
+                  sourceSize: MTLSize(width: w, height: h, depth: 1), to: buf, destinationOffset: 0,
+                  destinationBytesPerRow: row, destinationBytesPerImage: row * h)
+        blit.endEncoding()
+        cmd.addCompletedHandler { [weak self] _ in
+            let data = Data(bytes: buf.contents(), count: row * h)
+            DispatchQueue.global(qos: .userInitiated).async {
+                let url = Screenshots.save(bgra: data, width: w, height: h)
+                DispatchQueue.main.async { self?.game.state?.screenshotSaved(url) }
+            }
+        }
+    }
+
+    private func uploadScars(now: Double) {
+        let scars = game.battle.scars
+        guard scars.version != scarVersion, now - scarUploadTime > 0.12 || scarVersion < 0 else { return }
+        scarVersion = scars.version
+        scarUploadTime = now
+        scars.pixels.withUnsafeBytes { raw in
+            scarTexture.replace(region: MTLRegionMake2D(0, 0, ScarMap.res, ScarMap.res), mipmapLevel: 0,
+                                withBytes: raw.baseAddress!, bytesPerRow: ScarMap.res * 4)
+        }
     }
 
     private func benchTick(now: Double, dt: Double, cpu: Double, view: MTKView) {
@@ -533,6 +593,10 @@ final class Renderer: NSObject, MTKViewDelegate {
         rd.usage = [.renderTarget, .shaderRead]
         rd.storageMode = .private
         hdrResolved = device.makeTexture(descriptor: rd)
+        let sdsc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: hdrFormat, width: max(w / 4, 4), height: max(h / 4, 4), mipmapped: false)
+        sdsc.usage = [.renderTarget, .shaderRead]
+        sdsc.storageMode = .private
+        shaftsTex = device.makeTexture(descriptor: sdsc)
         bloomMips.removeAll()
         var bw = w / 2, bh = h / 2
         for _ in 0..<6 {
@@ -609,6 +673,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         enc.setDepthStencilState(depthWrite)
         enc.setVertexBytes(&gp, length: MemoryLayout<GrassParams>.stride, index: 3)
         enc.setVertexTexture(heightTexture, index: 0)
+        enc.setVertexTexture(scarTexture, index: 1)
         enc.setVertexSamplerState(linearSampler, index: 0)
         enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 9, instanceCount: Int(n * n))
     }
@@ -622,6 +687,24 @@ final class Renderer: NSObject, MTKViewDelegate {
             enc.drawIndexedPrimitives(type: .triangle, indexCount: r.count, indexType: .uint32,
                                       indexBuffer: indexBuffer, indexBufferOffset: r.start * 4, instanceCount: d.count)
         }
+    }
+
+    /// Where the sun is on screen, and how strong the shafts should be (0 when it's behind us).
+    private func sunShaftParams(_ view: MTKView) -> float4 {
+        let samples = Float(quality.shaftSamples)
+        if samples <= 0 { return float4(0, 0, 0, 0) }
+        let sun = game.terrain.style.look.sunDir
+        let eye = game.eye
+        let c = game.viewProj * float4(eye.x + sun.x * 1000, eye.y + sun.y * 1000, eye.z + sun.z * 1000, 1)
+        if c.w <= 0 { return float4(0, 0, 0, 0) }
+        let ndc = float2(c.x / c.w, c.y / c.w)
+        let uv = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5)
+        // fade out as the sun leaves the screen
+        let off = max(abs(ndc.x), abs(ndc.y))
+        let fade = 1 - smoothstepf(1.2, 3.2, off)
+        let fwd = simd_normalize(game.camera.target - eye)
+        let facing = smoothstepf(0.0, 0.5, simd_dot(fwd, sun))
+        return float4(uv.x, uv.y, samples, 0.3 * fade * max(facing, 0.25 * fade))
     }
 
     private func buildUniforms(_ view: MTKView) -> Uniforms {
@@ -786,7 +869,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             let fade: Float = p.additive > 0.5 ? (1 - t) : min(1, (1 - t) * 2.5)
             ptr[n] = ParticleData(posSize: float4(p.pos.x, p.pos.y, p.pos.z, p.size),
                                   color: float4(p.color.x, p.color.y, p.color.z, p.color.w * fade),
-                                  extra: float4(p.additive, 0, 0, 0))
+                                  extra: float4(p.additive, fractf(p.maxLife * 97.13), p.life, 0))
             n += 1
         }
         // placement preview

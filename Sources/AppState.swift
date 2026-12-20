@@ -48,6 +48,9 @@ final class AppState: ObservableObject {
     @Published var autoQuality = true
     private var rosterStart: [[Int]] = [[], []]
     @Published var rendererError: String?
+    /// The unit open in the unit maker, if any.
+    @Published var editingUnit: CustomUnitSpec?
+    var editingIsNew = false
 
     var mouseInsideIsOrbiting = false
     var fps: Int {
@@ -106,9 +109,31 @@ final class AppState: ObservableObject {
             quality = gq
             autoQuality = false
         }
+        if let m = ProcessInfo.processInfo.environment["WARHOST_MAP"], let n = Int(m), let ms = MapStyle(rawValue: n) { mapStyle = ms }
+        // test option: WARHOST_AUTOSTART=<scenario number> loads and starts a battle
+        if let a = ProcessInfo.processInfo.environment["WARHOST_AUTOSTART"], let n = Int(a), let sc = Scenario(rawValue: n) {
+            game.loadScenario(sc)
+            game.start()
+            running = game.running; started = game.started
+        }
         applyTestCamera()
         snapshotStart()
+        // test option: WARHOST_REPLAYTEST=<seconds> fights that long, opens the replay,
+        // jumps to the middle, saves a screenshot and quits.
+        if let r = ProcessInfo.processInfo.environment["WARHOST_REPLAYTEST"], let secs = Double(r) {
+            replayTest = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + secs) {
+                self.startReplay()
+                print("REPLAY frames=\(self.game.recorder.frames.count) duration=\(self.game.recorder.duration) active=\(self.replaying)"); fflush(stdout)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                    self.game.replayPlaying = false
+                    self.game.replayTime = self.game.recorder.duration / 2
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.takeScreenshot() }
+                }
+            }
+        }
     }
+    private var replayTest = false
 
     /// Optional test camera: WARHOST_CAMERA="distance,pitch,x,z,yaw"
     func applyTestCamera() {
@@ -124,6 +149,46 @@ final class AppState: ObservableObject {
         formationCount = Double(unit.defaultCount)
         formationColumns = Double(max(1, min(unit.defaultCount, Int((Double(unit.defaultCount) * 2).squareRoot() * 1.6))))
         tool = .place
+    }
+
+    // MARK: Custom units
+
+    func newCustomUnit() {
+        var s = CustomUnitSpec()
+        s.name = "Custom unit \(UnitCatalog.custom.count + 1)"
+        editingIsNew = true
+        editingUnit = s
+    }
+
+    func editCustom(_ type: UnitType) {
+        let i = type.id - UnitCatalog.builtIn.count
+        guard i >= 0 && i < UnitCatalog.custom.count else { return }
+        editingIsNew = false
+        editingUnit = UnitCatalog.custom[i]
+    }
+
+    func saveCustom(_ spec: CustomUnitSpec) {
+        var list = UnitCatalog.custom
+        if let i = list.firstIndex(where: { $0.id == spec.id }) { list[i] = spec } else { list.append(spec) }
+        UnitCatalog.setCustom(list)
+        game.battle.refreshCatalog()
+        editingUnit = nil
+        selectedFaction = .custom
+        if let i = list.firstIndex(where: { $0.id == spec.id }) { select(unit: UnitCatalog.all[UnitCatalog.builtIn.count + i]) }
+        refreshCounts(force: true)
+    }
+
+    func deleteCustom(_ spec: CustomUnitSpec) {
+        var list = UnitCatalog.custom
+        guard let i = list.firstIndex(where: { $0.id == spec.id }) else { editingUnit = nil; return }
+        let removedId = UnitCatalog.builtIn.count + i
+        list.remove(at: i)
+        UnitCatalog.setCustom(list)
+        game.battle.refreshCatalog(removed: removedId)
+        rosterStart = [[], []]
+        editingUnit = nil
+        if let first = UnitCatalog.units(of: .custom).first { select(unit: first) } else { selectedUnit = UnitCatalog.named("Swordsman") }
+        refreshCounts(force: true)
     }
 
     func select(faction: Faction) {
@@ -185,6 +250,7 @@ final class AppState: ObservableObject {
     // MARK: - Actions
 
     func toggleRun() {
+        if replaying { game.replayPlaying.toggle(); objectWillChange.send(); return }
         if game.running {
             game.pause()
         } else {
@@ -195,8 +261,63 @@ final class AppState: ObservableObject {
         syncRunState()
     }
 
+    // MARK: Screenshots
+
+    @Published var lastScreenshot: URL?
+    @Published var screenshotFailed = false
+    weak var renderer: Renderer?
+
+    func takeScreenshot() {
+        renderer?.captureRequested = true
+    }
+
+    func screenshotSaved(_ url: URL?) {
+        if replayTest {
+            print("SHOT \(url?.path ?? "failed") alive=\(game.battle.aliveCount)"); fflush(stdout)
+            stopReplay()
+            print("RESTORED alive=\(game.battle.aliveCount) time=\(game.battle.time)"); fflush(stdout)
+            exit(0)
+        }
+        screenshotFailed = url == nil
+        lastScreenshot = url
+        // hide the toast after a while
+        let shown = url
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
+            if self?.lastScreenshot == shown { self?.lastScreenshot = nil }
+        }
+    }
+
+    func revealScreenshot() {
+        if let u = lastScreenshot { NSWorkspace.shared.activateFileViewerSelecting([u]) }
+    }
+
+    func shareScreenshot() {
+        guard let u = lastScreenshot, let window = NSApp.keyWindow ?? NSApp.windows.first, let view = window.contentView else { return }
+        let picker = NSSharingServicePicker(items: [u])
+        let r = NSRect(x: view.bounds.midX, y: 60, width: 1, height: 1)
+        picker.show(relativeTo: r, of: view, preferredEdge: .maxY)
+    }
+
+    // MARK: Replay
+
+    @Published var replaying = false
+
+    func startReplay() {
+        game.enterReplay()
+        replaying = game.replayActive
+        syncRunState()
+    }
+
+    func stopReplay() {
+        game.exitReplay()
+        replaying = false
+        syncRunState()
+        refreshCounts(force: true)
+    }
+
     func reset() {
         winner = nil
+        replaying = false
         game.rebuildFromDeployment()
         syncRunState()
         snapshotStart()
@@ -204,6 +325,7 @@ final class AppState: ObservableObject {
 
     func clear() {
         winner = nil
+        replaying = false
         game.clearAll()
         syncRunState()
         snapshotStart()
@@ -211,6 +333,7 @@ final class AppState: ObservableObject {
 
     func load(_ s: Scenario) {
         winner = nil
+        replaying = false
         holdAutoQuality()
         game.loadScenario(s)
         syncRunState()

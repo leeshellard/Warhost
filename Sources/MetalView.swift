@@ -127,6 +127,7 @@ struct BattleViewport: NSViewRepresentable {
         v.state = state
         if let r = Renderer(view: v, game: state.game) {
             v.renderer = r
+            state.renderer = r
             v.delegate = r
         } else {
             DispatchQueue.main.async { state.rendererError = "Could not start the Metal renderer." }

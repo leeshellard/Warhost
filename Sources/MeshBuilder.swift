@@ -300,7 +300,14 @@ enum UnitMeshFactory {
         case .helicopter: buildHelicopter(&b, v)
         case .drone: buildDrone(&b, v)
         case .humanoid:
-            if t.name == "Treant" { buildTreant(&b, v) }
+            if v.riderless {
+                switch v.mount {
+                case .triceratops: buildTriceratops(&b, v)
+                case .trex: buildTheropod(&b, v, rex: true)
+                default: buildTheropod(&b, v, rex: false)
+                }
+            }
+            else if t.name == "Treant" { buildTreant(&b, v) }
             else if t.name == "Stone Golem" { buildGolem(&b, v) }
             else {
                 var riderLift: Float = 0
@@ -309,6 +316,7 @@ enum UnitMeshFactory {
                 case .horse: buildHorse(&b, v, armored: v.armored); riderLift = 0.85
                 case .wolf: buildWolf(&b, v); riderLift = 0.55
                 case .elephant: buildElephant(&b, v); riderLift = 2.6
+                case .raptor, .trex, .triceratops: buildTheropod(&b, v, rex: false); riderLift = 0.8
                 }
                 buildHumanoid(&b, v, lift: riderLift, mounted: v.mount != .none)
             }
@@ -634,6 +642,32 @@ enum UnitMeshFactory {
             b.box(center: float3(0, headY - 0.04, 0.245), size: float3(0.14, 0.08, 0.01), rgb(0x2A1A14))
             b.cone(from: float3(-0.12, top - 0.02, 0), to: float3(-0.36, top + 0.08, 0.12), radius: 0.05, segments: 5, rgb(0xE8E0C8))
             b.cone(from: float3(0.12, top - 0.02, 0), to: float3(0.36, top + 0.08, 0.12), radius: 0.05, segments: 5, rgb(0xE8E0C8))
+        case .kabuto:
+            let lac = v.armor
+            b.sphere(center: float3(0, top - 0.03, -0.01), radius: float3(0.17, 0.13, 0.18), rings: 4, segments: 9, rgb(0x1E1A1A))
+            // flared neck guard
+            b.cylinder(from: float3(0, top - 0.06, -0.01), to: float3(0, top - 0.2, -0.04), r0: 0.17, r1: 0.27, segments: 9, lac, caps: false)
+            b.box(center: float3(0, headY - 0.02, 0.13), size: float3(0.2, 0.12, 0.02), rgb(0x2A1414))   // face mask
+            let crest = rgb(0xE0B040)
+            b.box(translation(float3(-0.07, top + 0.08, 0.15)) * rotationZ(0.45) * scaling(float3(0.03, 0.22, 0.015)), crest)
+            b.box(translation(float3(0.07, top + 0.08, 0.15)) * rotationZ(-0.45) * scaling(float3(0.03, 0.22, 0.015)), crest)
+        case .jingasa:
+            b.tinted(0.45) { m in
+                m.cylinder(from: float3(0, top - 0.04, 0), to: float3(0, top + 0.09, 0), r0: 0.32, r1: 0.03, segments: 9, float3(0.55, 0.5, 0.4))
+            }
+        case .bandana:
+            b.tinted(0.9) { m in
+                m.sphere(center: float3(0, top - 0.04, -0.01), radius: float3(0.125, 0.07, 0.13), rings: 3, segments: 8, float3(0.9, 0.9, 0.9))
+                m.box(center: float3(0, top - 0.06, -0.14), size: float3(0.06, 0.06, 0.05), float3(0.9, 0.9, 0.9))
+                m.box(translation(float3(0.02, top - 0.14, -0.17)) * rotationX(0.4) * scaling(float3(0.05, 0.14, 0.015)), float3(0.9, 0.9, 0.9))
+            }
+        case .spaceHelm:
+            b.sphere(center: float3(0, headY + 0.03, 0), radius: float3(0.17, 0.18, 0.18), rings: 4, segments: 9, v.armor)
+            b.box(center: float3(0, headY - 0.07, 0.13), size: float3(0.12, 0.08, 0.08), v.armor * 0.7)   // grille
+            b.glowing(3) { m in
+                m.box(center: float3(-0.06, headY + 0.04, 0.165), size: float3(0.05, 0.035, 0.01), v.glow == float3(0, 0, 0) ? float3(1, 0.2, 0.15) : v.glow)
+                m.box(center: float3(0.06, headY + 0.04, 0.165), size: float3(0.05, 0.035, 0.01), v.glow == float3(0, 0, 0) ? float3(1, 0.2, 0.15) : v.glow)
+            }
         case .bearskin:
             b.cylinder(from: float3(0, top - 0.06, 0), to: float3(0, top + 0.32, 0), r0: 0.16, r1: 0.14, segments: 7, rgb(0x141414))
             b.tinted { m in m.box(center: float3(0.1, top + 0.15, 0.06), size: float3(0.04, 0.12, 0.04), float3(1, 1, 1)) }
@@ -723,6 +757,25 @@ enum UnitMeshFactory {
             for dx in [Float(-0.05), 0, 0.05] {
                 b.cone(from: h + float3(dx, -0.02, 0.05), to: h + float3(dx, -0.08, 0.3), radius: 0.025, segments: 4, rgb(0x1A1414))
             }
+        case .katana:
+            b.box(center: h + float3(0, 0, -0.05), size: float3(0.035, 0.035, 0.28), rgb(0x1A1414))   // wrapped grip
+            b.box(center: h + float3(0, 0, 0.1), size: float3(0.09, 0.09, 0.015), rgb(0x8A7030))      // tsuba
+            b.box(translation(h + float3(0, 0.03, 0.5)) * rotationX(-0.07) * scaling(float3(0.02, 0.05, 0.8)), blade)
+        case .cutlass:
+            b.box(center: h + float3(0, 0, 0.02), size: float3(0.12, 0.1, 0.04), rgb(0xB8902A))       // basket guard
+            b.box(translation(h + float3(0, 0.02, 0.36)) * rotationX(-0.12) * scaling(float3(0.025, 0.09, 0.62)), blade)
+        case .pistol:
+            b.box(center: h + float3(0, -0.04, 0.02), size: float3(0.05, 0.12, 0.08), wood)
+            b.box(center: h + float3(0, 0.02, 0.2), size: float3(0.035, 0.04, 0.32), rgb(0x2A2A2C))
+        case .bolter:
+            b.box(center: h + float3(-0.12, 0.06, 0.25), size: float3(0.14, 0.2, 0.6), rgb(0x22252A))
+            b.box(center: h + float3(-0.12, -0.08, 0.2), size: float3(0.08, 0.16, 0.1), rgb(0x22252A))      // magazine
+            b.box(center: h + float3(-0.12, 0.08, 0.62), size: float3(0.08, 0.08, 0.16), rgb(0x16181C))
+            b.box(center: h + float3(-0.12, 0.17, 0.25), size: float3(0.06, 0.04, 0.4), rgb(0xC8A040))       // brass trim
+        case .chainsword:
+            b.box(center: h + float3(0, 0, 0.02), size: float3(0.08, 0.1, 0.16), rgb(0x22252A))
+            b.box(center: h + float3(0, 0.02, 0.5), size: float3(0.05, 0.13, 0.8), rgb(0x3A3E44))
+            b.box(center: h + float3(0, 0.09, 0.5), size: float3(0.055, 0.025, 0.8), rgb(0xD0A030))         // teeth
         case .bomb:
             b.sphere(center: h + float3(0, -0.02, 0.06), radius: float3(0.12, 0.12, 0.12), rings: 3, segments: 6, rgb(0x1A1A1A))
             b.glowing(3) { m in m.box(center: h + float3(0, 0.12, 0.06), size: float3(0.03, 0.06, 0.03), rgb(0xFFB040)) }
@@ -810,6 +863,87 @@ enum UnitMeshFactory {
             }
             b.with(part: .mountBack, pivot: float3(side * 0.18, 0.75, -0.45)) { m in
                 m.box(center: float3(side * 0.18, 0.38, -0.45), size: float3(0.12, 0.76, 0.14), c)
+            }
+        }
+    }
+
+    /// Raptor or tyrannosaur: a two-legged dinosaur balanced by its tail.
+    static func buildTheropod(_ b: inout MeshBuilder, _ v: UnitVisual, rex: Bool) {
+        let c = v.mountColor, belly = c * 1.35, dark = c * 0.55
+        let hipY: Float = rex ? 1.05 : 0.95
+        b.mat(.skin) { m in
+            m.sphere(center: float3(0, hipY + 0.05, 0.05), radius: rex ? float3(0.3, 0.36, 0.62) : float3(0.2, 0.24, 0.5), rings: 6, segments: 10, c)
+            m.sphere(center: float3(0, hipY - 0.05, 0.12), radius: rex ? float3(0.26, 0.26, 0.48) : float3(0.17, 0.18, 0.38), rings: 5, segments: 9, belly)
+            // neck and head
+            let neckTop = rex ? float3(0, hipY + 0.45, 0.72) : float3(0, hipY + 0.42, 0.62)
+            m.cylinder(from: float3(0, hipY + 0.12, 0.42), to: neckTop, r0: rex ? 0.22 : 0.12, r1: rex ? 0.2 : 0.085, segments: 8, c)
+            if rex {
+                m.sphere(center: neckTop + float3(0, 0.05, 0.25), radius: float3(0.22, 0.24, 0.42), rings: 5, segments: 9, c)
+                m.sphere(center: neckTop + float3(0, -0.12, 0.3), radius: float3(0.18, 0.08, 0.36), rings: 4, segments: 8, c * 1.1)   // lower jaw
+                m.box(center: neckTop + float3(0, -0.05, 0.36), size: float3(0.3, 0.035, 0.5), rgb(0xE8E0C8)) // teeth
+            } else {
+                m.sphere(center: neckTop + float3(0, 0.02, 0.16), radius: float3(0.09, 0.1, 0.22), rings: 4, segments: 8, c)
+                m.sphere(center: neckTop + float3(0, -0.05, 0.17), radius: float3(0.07, 0.04, 0.18), rings: 3, segments: 7, c * 1.1)
+            }
+            let eyeY = neckTop.y + (rex ? 0.14 : 0.06), eyeZ = neckTop.z + (rex ? 0.3 : 0.2), eyeX: Float = rex ? 0.2 : 0.085
+            m.box(center: float3(-eyeX, eyeY, eyeZ), size: float3(0.02, 0.04, 0.05), rgb(0xE0A020))
+            m.box(center: float3(eyeX, eyeY, eyeZ), size: float3(0.02, 0.04, 0.05), rgb(0xE0A020))
+            // tail
+            m.cylinder(from: float3(0, hipY + 0.08, -0.35), to: float3(0, hipY + 0.12, -1.0), r0: rex ? 0.26 : 0.16, r1: rex ? 0.15 : 0.09, segments: 8, c)
+            m.cone(from: float3(0, hipY + 0.12, -0.98), to: float3(0, hipY + 0.16, rex ? -2.0 : -1.75), radius: rex ? 0.15 : 0.09, segments: 7, c)
+            // stripes along the back
+            for k in 0..<5 {
+                let z = 0.4 - Float(k) * 0.3
+                m.box(center: float3(0, hipY + (rex ? 0.38 : 0.27), z), size: float3(rex ? 0.36 : 0.24, 0.04, 0.08), dark)
+            }
+            // little arms
+            for side in [Float(-1), 1] {
+                let sx = side * (rex ? 0.24 : 0.15)
+                m.cylinder(from: float3(sx, hipY + 0.05, 0.42), to: float3(sx, hipY - 0.12, rex ? 0.6 : 0.58), r0: rex ? 0.06 : 0.04, r1: 0.03, segments: 5, c)
+                if !rex { m.cone(from: float3(sx, hipY - 0.12, 0.58), to: float3(sx, hipY - 0.22, 0.66), radius: 0.025, segments: 4, rgb(0x2A2420)) }
+            }
+        }
+        // legs swing on the walk cycle (parts 1 and 2)
+        for (side, part) in [(Float(-1), Part.leftLeg), (Float(1), Part.rightLeg)] {
+            let sx = side * (rex ? 0.24 : 0.15)
+            b.with(part: part, pivot: float3(sx, hipY, 0.0)) { m in
+                m.mat(.skin) { mm in
+                    mm.sphere(center: float3(sx, hipY - 0.12, 0.05), radius: rex ? float3(0.16, 0.3, 0.24) : float3(0.1, 0.22, 0.15), rings: 4, segments: 8, c)
+                    mm.cylinder(from: float3(sx, hipY - 0.35, 0.12), to: float3(sx, 0.18, -0.1), r0: rex ? 0.11 : 0.06, r1: rex ? 0.08 : 0.045, segments: 6, c)
+                    mm.cylinder(from: float3(sx, 0.18, -0.1), to: float3(sx, 0.03, 0.0), r0: rex ? 0.08 : 0.045, r1: rex ? 0.07 : 0.04, segments: 6, c)
+                }
+                m.box(center: float3(sx, 0.03, 0.12), size: rex ? float3(0.24, 0.06, 0.34) : float3(0.12, 0.04, 0.22), dark)
+                if !rex { m.cone(from: float3(sx, 0.07, 0.1), to: float3(sx, 0.2, 0.2), radius: 0.025, segments: 4, rgb(0x2A2420)) } // sickle claw
+            }
+        }
+    }
+
+    static func buildTriceratops(_ b: inout MeshBuilder, _ v: UnitVisual) {
+        let c = v.mountColor, horn = rgb(0xE8DEC4), frill = c * 0.6 + rgb(0xB0603A) * 0.5
+        b.mat(.skin) { m in
+            m.sphere(center: float3(0, 1.15, -0.1), radius: float3(0.62, 0.6, 1.1), rings: 6, segments: 11, c)
+            m.sphere(center: float3(0, 1.0, 1.05), radius: float3(0.38, 0.36, 0.48), rings: 5, segments: 9, c)
+            m.cone(from: float3(0, 0.9, 1.45), to: float3(0, 0.78, 1.75), radius: 0.16, segments: 6, c * 0.9)         // beak
+            m.cylinder(from: float3(0, 1.15, -1.0), to: float3(0, 0.95, -1.8), r0: 0.28, r1: 0.12, segments: 7, c)
+            m.cone(from: float3(0, 0.95, -1.78), to: float3(0, 0.8, -2.3), radius: 0.12, segments: 6, c)
+        }
+        // bony frill
+        b.mat(.skin) { m in
+            m.sphere(center: float3(0, 1.42, 0.78), radius: float3(0.58, 0.46, 0.07), rings: 4, segments: 10, frill)
+            m.sphere(center: float3(0, 1.43, 0.8), radius: float3(0.42, 0.32, 0.075), rings: 3, segments: 9, frill * 1.3)
+        }
+        // three horns
+        b.cone(from: float3(-0.17, 1.2, 1.2), to: float3(-0.24, 1.55, 1.85), radius: 0.07, segments: 6, horn)
+        b.cone(from: float3(0.17, 1.2, 1.2), to: float3(0.24, 1.55, 1.85), radius: 0.07, segments: 6, horn)
+        b.cone(from: float3(0, 1.05, 1.5), to: float3(0, 1.2, 1.8), radius: 0.06, segments: 5, horn)
+        b.box(center: float3(-0.3, 1.1, 1.35), size: float3(0.02, 0.05, 0.06), rgb(0x111111))
+        b.box(center: float3(0.3, 1.1, 1.35), size: float3(0.02, 0.05, 0.06), rgb(0x111111))
+        for side in [Float(-1), 1] {
+            b.with(part: .mountFront, pivot: float3(side * 0.42, 0.95, 0.55)) { m in
+                m.cylinder(from: float3(side * 0.42, 1.0, 0.55), to: float3(side * 0.44, 0, 0.6), r0: 0.18, r1: 0.15, segments: 7, c)
+            }
+            b.with(part: .mountBack, pivot: float3(side * 0.45, 1.0, -0.7)) { m in
+                m.cylinder(from: float3(side * 0.45, 1.05, -0.7), to: float3(side * 0.47, 0, -0.75), r0: 0.24, r1: 0.17, segments: 7, c)
             }
         }
     }

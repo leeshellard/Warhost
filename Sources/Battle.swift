@@ -37,8 +37,9 @@ struct Particle {
 
 final class Battle {
     var terrain: Terrain
-    let stats: [UnitStats]
-    let types: [UnitType]
+    private(set) var stats: [UnitStats]
+    private(set) var types: [UnitType]
+    private var catalogVersion = UnitCatalog.version
     private(set) var count = 0
 
     // Structure-of-arrays unit storage (raw pointers so worker threads can write disjoint slots).
@@ -83,8 +84,25 @@ final class Battle {
     var aliveCount = [0, 0]
     var kills = [0, 0]   // kills scored by team
     var explosionLog: [(float3, Float)] = []
+    /// Sounds made this frame, for the audio engine (cleared by the game each frame).
+    var soundEvents: [(SoundKind, float3)] = []
+    private func sound(_ k: SoundKind, _ x: Float, _ z: Float) {
+        if soundEvents.count < 400 { soundEvents.append((k, float3(x, terrain.height(x, z), z))) }
+    }
+    /// How the fight has marked the ground (mud, scorch, blood).
+    let scars = ScarMap()
+    /// Wind that carries smoke and dust (metres per second).
+    var wind = float2(1.4, 0.6)
+    /// Scales ambient effects like charge dust (set from the graphics quality).
+    var effectScale: Float = 1
+    private var scarTimer: Float = 0
 
     private let zombieKind: Int32
+    private let shamblerKind: Int32
+    /// Victims of zombie bites waiting to rise: (unit, team, time to rise).
+    private var infected: [(Int, UInt8, Float)] = []
+    /// Bloaters that burst this step: (position, team, damage).
+    private var bursts: [(float3, UInt8, Float)] = []
     private let necroKind: Int32
 
     init(terrain: Terrain) {
@@ -92,6 +110,7 @@ final class Battle {
         types = UnitCatalog.all
         stats = types.map { $0.stats }
         zombieKind = Int32(UnitCatalog.named("Zombie"))
+        shamblerKind = Int32(UnitCatalog.named("Shambler"))
         necroKind = Int32(UnitCatalog.named("Necromancer"))
     }
 
@@ -134,6 +153,7 @@ final class Battle {
             w += 1
         }
         count = w
+        infected.removeAll()
         recount()
     }
 
@@ -143,6 +163,10 @@ final class Battle {
         stuckCursor = 0
         aliveCount = [0, 0]; kills = [0, 0]
         time = 0
+        scars.clear()
+        infected.removeAll(); bursts.removeAll()
+        let a = rng.range(0, 2 * .pi)
+        wind = float2(cosf(a), sinf(a)) * rng.range(0.8, 2.2)
     }
 
     private func copySlot(_ s: Int, to d: Int) {
@@ -220,8 +244,20 @@ final class Battle {
         }
 
         combat(dt: dt)
+        updateInfection()
         updateProjectiles(dt: dt)
         updateParticles(dt: dt)
+
+        // feet churn the ground into mud (a few times a second is plenty)
+        scarTimer += dt
+        if scarTimer >= 0.12 {
+            scarTimer = 0
+            for i in 0..<n where alive[i] && alt[i] < 0.5 && speedNow[i] > 0.6 {
+                let st = stats[Int(kind[i])]
+                scars.trample(px[i], pz[i], amount: st.mass > 3 ? 8 : (st.mass > 1.5 ? 4 : 2))
+            }
+            scars.commit()
+        }
     }
 
     /// Per-unit targeting + movement. Runs on worker threads: writes only slot i.
@@ -394,10 +430,15 @@ final class Battle {
                 if ability[i] <= 0 { ability[i] = 7 + rng.range(0, 3); raiseDead(i) }
             }
 
-            // hoof dust
-            if types[k].isMounted && speedNow[i] > 4 && rng.float() < 0.08 {
-                let h = terrain.height(px[i], pz[i])
-                emitDust(float3(px[i], h + 0.2, pz[i]), amount: 1)
+            // dust kicked up by anything moving fast on the ground
+            if alt[i] < 0.5 && speedNow[i] > 2.2 && particles.count < Int(6000 * effectScale) {
+                let st = stats[k]
+                let heavy: Float = types[k].isMounted || st.mass > 3 ? 0.10 : 0.012
+                let chance = heavy * effectScale * min(1, speedNow[i] / max(st.speed, 1))
+                if rng.float() < chance {
+                    let h = terrain.height(px[i], pz[i])
+                    emitDust(float3(px[i], h + 0.2, pz[i]), amount: 1, size: st.mass > 3 ? 1.6 : 1)
+                }
             }
 
             let t = Int(target[i])
@@ -424,6 +465,13 @@ final class Battle {
     }
 
     private func melee(_ i: Int, _ t: Int, _ s: UnitStats, dx: Float, dz: Float, d: Float) {
+        let tv = types[Int(kind[i])]
+        switch tv.visual.weapon {
+        case .club, .hammer, .none: sound(tv.visual.riderless ? .bite : .thud, px[t], pz[t])
+        case .claws: sound(.bite, px[t], pz[t])
+        default: sound(tv.visual.riderless || tv.visual.body == .dragon ? .bite : .clash, px[t], pz[t])
+        }
+        if (tv.role == .giant || tv.visual.mount == .trex) && tv.visual.head != .robot && rng.float() < 0.3 { sound(.roar, px[i], pz[i]) }
         var dmg = s.damage * rng.range(0.8, 1.2)
         if s.chargeBonus > 1 && speedNow[i] > s.speed * 0.55 { dmg *= s.chargeBonus }
         if types[Int(kind[t])].isMounted { dmg *= s.bonusVsMounted }
@@ -447,6 +495,112 @@ final class Battle {
             let inv = 1 / max(d, 0.01)
             damage(t, dmg, dirX: dx * inv, dirZ: dz * inv, knockback: s.knockback, attackerTeam: Int(myTeam))
         }
+        if s.infects && !alive[t] && deathT[t] == 0 && canBeInfected(t) {
+            infected.append((t, myTeam, time + rng.range(2.0, 3.5)))
+        }
+    }
+
+    /// Pick up added, edited or removed custom units. `removed` is the unit type id
+    /// that was deleted, if any: its soldiers leave the field and later ids shift down.
+    func refreshCatalog(removed: Int? = nil) {
+        if let r = removed {
+            var w = 0
+            for i in 0..<count where Int(kind[i]) != r {
+                if w != i { copySlot(i, to: w) }
+                if Int(kind[w]) > r { kind[w] -= 1 }
+                w += 1
+            }
+            count = w
+            infected.removeAll()
+            recount()
+        }
+        types = UnitCatalog.all
+        stats = types.map { $0.stats }
+        catalogVersion = UnitCatalog.version
+    }
+
+    // MARK: - Save / restore (used around replays)
+
+    struct Saved {
+        var count = 0
+        var floats: [[Float]] = []
+        var kind: [Int32] = [], team: [UInt8] = [], alive: [Bool] = [], target: [Int32] = []
+        var aliveCount = [0, 0], kills = [0, 0]
+        var time: Float = 0
+        var projectiles: [Projectile] = []
+        var infected: [(Int, UInt8, Float)] = []
+    }
+    private var floatFields: [UnsafeMutablePointer<Float>] {
+        [px, pz, vx, vz, nx, nz, kbx, kbz, facing, hp, cooldown, walk, attackT, deathT, flash, ability, speedNow, alt]
+    }
+
+    func save() -> Saved {
+        var s = Saved()
+        s.count = count
+        s.floats = floatFields.map { Array(UnsafeBufferPointer(start: $0, count: count)) }
+        s.kind = Array(UnsafeBufferPointer(start: kind, count: count))
+        s.team = Array(UnsafeBufferPointer(start: team, count: count))
+        s.alive = Array(UnsafeBufferPointer(start: alive, count: count))
+        s.target = Array(UnsafeBufferPointer(start: target, count: count))
+        s.aliveCount = aliveCount; s.kills = kills; s.time = time
+        s.projectiles = projectiles; s.infected = infected
+        return s
+    }
+
+    func restore(_ s: Saved) {
+        count = s.count
+        for (f, src) in zip(floatFields, s.floats) { src.withUnsafeBufferPointer { f.assign(from: $0.baseAddress!, count: s.count) } }
+        if s.count > 0 {
+            s.kind.withUnsafeBufferPointer { kind.assign(from: $0.baseAddress!, count: s.count) }
+            s.team.withUnsafeBufferPointer { team.assign(from: $0.baseAddress!, count: s.count) }
+            s.alive.withUnsafeBufferPointer { alive.assign(from: $0.baseAddress!, count: s.count) }
+            s.target.withUnsafeBufferPointer { target.assign(from: $0.baseAddress!, count: s.count) }
+        }
+        aliveCount = s.aliveCount; kills = s.kills; time = s.time
+        projectiles = s.projectiles; infected = s.infected
+    }
+
+    /// Replay playback writes positions straight into the arrays; this sets how many are shown.
+    func setReplayCount(_ n: Int) {
+        count = max(0, min(n, maxUnits))
+        projectiles.removeAll()
+    }
+
+    /// Particles keep drifting and fading while a replay is shown.
+    func tickEffects(dt: Float) { updateParticles(dt: dt) }
+
+    private func canBeInfected(_ j: Int) -> Bool {
+        let tj = types[Int(kind[j])]
+        if tj.isMounted || tj.visual.body != .humanoid || alt[j] > 0.5 { return false }
+        switch tj.role { case .siege, .giant, .hero, .vehicle, .flying: return false; default: break }
+        return tj.faction != .robots && tj.faction != .undead && tj.visual.head != .robot
+    }
+
+    /// Bitten soldiers rise as shamblers on the biter's side; bloaters burst.
+    private func updateInfection() {
+        if !bursts.isEmpty {
+            let list = bursts
+            bursts.removeAll()
+            for b in list {
+                explode(Projectile(pos: b.0, vel: .zero, kind: .magic, team: b.1, damage: b.2, splash: 2.6, knockback: 2.5))
+            }
+        }
+        guard !infected.isEmpty else { return }
+        var keep: [(Int, UInt8, Float)] = []
+        for e in infected {
+            if e.2 > time { keep.append(e); continue }
+            let j = e.0
+            guard !alive[j] && j < count else { continue }
+            kind[j] = shamblerKind
+            team[j] = e.1
+            hp[j] = stats[Int(shamblerKind)].hp
+            alive[j] = true
+            deathT[j] = 0; target[j] = -1; cooldown[j] = 1; attackT[j] = -1
+            aliveCount[Int(e.1)] += 1
+            let h = terrain.height(px[j], pz[j])
+            emitMagic(float3(px[j], h + 0.4, pz[j]), color: float4(0.45, 0.8, 0.25, 1), amount: 6)
+        }
+        infected = keep
     }
 
     private func forEachUnit(near x: Float, _ z: Float, radius: Float, _ body: (Int) -> Void) {
@@ -485,8 +639,12 @@ final class Battle {
             kbx[j] += dirX * k; kbz[j] += dirZ * k
         }
         if hp[j] <= 0 {
+            if !undeadLike && alt[j] < 0.5 && types[Int(kind[j])].faction != .robots {
+                scars.splat(px[j], pz[j], radius: 0.5 + sj.radius * 0.6, mud: 0, scorch: 0, blood: 150)
+            }
             alive[j] = false
             deathT[j] = 0
+            if sj.deathBurst > 0 { bursts.append((hitPos, team[j] == 0 ? 0 : 1, sj.deathBurst)) }
             attackT[j] = -1
             aliveCount[Int(team[j])] -= 1
             if attackerTeam >= 0 { kills[attackerTeam] += 1 }
@@ -538,6 +696,18 @@ final class Battle {
     private func fire(_ i: Int, at t: Int, kind pk: ProjectileKind, stats s: UnitStats) {
         let k = Int(kind[i])
         let vis = types[k].visual
+        switch pk {
+        case .arrow, .bolt, .stone: sound(.arrow, px[i], pz[i])
+        case .bullet: sound(vis.weapon == .musket || vis.weapon == .pistol ? .musket : .gun, px[i], pz[i])
+        case .laser: sound(.laser, px[i], pz[i])
+        case .plasma: sound(.plasma, px[i], pz[i])
+        case .rocket: sound(.rocket, px[i], pz[i])
+        case .cannonball, .shell: sound(.cannon, px[i], pz[i])
+        case .magic: sound(.magic, px[i], pz[i])
+        case .fireball: sound(.roar, px[i], pz[i])
+        case .boulder: sound(.roar, px[i], pz[i])
+        case .bomb: sound(.thud, px[i], pz[i])
+        }
         let h = terrain.height(px[i], pz[i])
         let fwdX = sinf(facing[i]), fwdZ = cosf(facing[i])
         var origin = float3(px[i], h + alt[i] + types[k].height * (s.isFlying ? 0.3 : 0.78), pz[i])
@@ -572,16 +742,22 @@ final class Battle {
 
         switch pk {
         case .bullet:
-            emitSmoke(origin + float3(fwdX, 0, fwdZ) * 0.6, amount: 4, size: 0.5)
+            // black-powder muskets leave a lingering haze; modern guns only a small puff
+            let w = types[Int(kind[i])].visual.weapon
+            if w == .musket || w == .pistol {
+                emitSmoke(origin + float3(fwdX, 0, fwdZ) * 0.6, amount: 3, size: 0.55)
+            } else {
+                emitSmoke(origin + float3(fwdX, 0, fwdZ) * 0.6, amount: 1, size: 0.22, linger: 0.15)
+            }
             emitFlash(origin + float3(fwdX, 0, fwdZ) * 0.7)
         case .cannonball:
-            emitSmoke(origin + float3(fwdX, 0.1, fwdZ) * 1.0, amount: 14, size: 1.3)
+            emitSmoke(origin + float3(fwdX, 0.1, fwdZ) * 1.0, amount: 10, size: 1.3)
             emitFlash(origin + float3(fwdX, 0, fwdZ) * 1.0)
         case .shell:
-            emitSmoke(origin, amount: 16, size: 1.4)
+            emitSmoke(origin, amount: 9, size: 1.3, linger: 0.7)
             emitFlash(origin, size: 2.2)
         case .rocket:
-            emitSmoke(origin, amount: 5, size: 0.6)
+            emitSmoke(origin, amount: 3, size: 0.5, linger: 0.5)
         case .laser:
             let c = teamColors[Int(team[i])]
             particles.append(Particle(pos: origin, vel: .zero, color: float4(c.x, c.y, c.z, 1), size: 0.5, grow: 2, life: 0, maxLife: 0.08, gravity: 0, drag: 0, additive: 1))
@@ -695,6 +871,7 @@ final class Battle {
     private func explode(_ p: Projectile, scale: Float = 1) {
         let radius = max(p.splash, 1.2) * scale
         explosionLog.append((p.pos, radius))
+        sound(p.kind == .magic && scale >= 1 && p.splash < 2.5 ? .magic : .explosion, p.pos.x, p.pos.z)
         let team = p.team
         forEachUnit(near: p.pos.x, p.pos.z, radius: radius + 1.5) { j in
             guard self.team[j] != team else { return }
@@ -713,13 +890,17 @@ final class Battle {
         default: fireColor = float4(1.0, 0.55, 0.15, 1)
         }
         let fiery = p.kind == .fireball || p.kind == .bomb || p.kind == .magic || p.kind == .plasma || p.kind == .rocket || p.kind == .shell
+        let gh = terrain.height(p.pos.x, p.pos.z)
+        if p.pos.y - gh < 2 {
+            scars.splat(p.pos.x, p.pos.z, radius: radius * 1.1, mud: 120, scorch: fiery ? 230 : 40, blood: 0)
+        }
         if fiery {
             for _ in 0..<Int(18 * scale + 6) {
                 let v = float3(rng.signed(), rng.range(0.2, 1.2), rng.signed()) * radius * 2.2
                 particles.append(Particle(pos: p.pos + float3(0, 0.4, 0), vel: v, color: fireColor, size: rng.range(0.8, 1.6) * radius * 0.5, grow: 1.2, life: 0, maxLife: rng.range(0.35, 0.7), gravity: -2, drag: 3, additive: 1))
             }
             emitFlash(p.pos + float3(0, 0.5, 0), size: radius * 2.5)
-            emitSmoke(p.pos + float3(0, 0.6, 0), amount: Int(8 * scale + 4), size: radius * 0.6)
+            emitSmoke(p.pos + float3(0, 0.6, 0), amount: Int(6 * scale + 3), size: radius * 0.55, linger: 0.8)
         }
         // debris & dust
         for _ in 0..<Int(12 * scale + 4) {
@@ -740,6 +921,12 @@ final class Battle {
             p.vel.y -= p.gravity * dt
             p.vel *= max(0, 1 - p.drag * dt)
             p.pos += p.vel * dt
+            if p.gravity <= 0 && p.additive < 0.5 {
+                // smoke and dust drift with the wind, more as they rise and spread
+                let k = min(1, p.life * 0.8)
+                p.pos.x += wind.x * k * dt
+                p.pos.z += wind.y * k * dt
+            }
             p.size = max(0.01, p.size + p.grow * dt)
             if p.gravity > 0 {
                 let g = terrain.height(p.pos.x, p.pos.z)
@@ -749,7 +936,7 @@ final class Battle {
             w += 1
         }
         particles.removeLast(particles.count - w)
-        if particles.count > 40000 { particles.removeFirst(particles.count - 40000) }
+        if particles.count > 45000 { particles.removeFirst(particles.count - 45000) }
     }
 
     func emitBlood(_ pos: float3, dirX: Float, dirZ: Float, amount: Int, bone: Bool) {
@@ -767,20 +954,21 @@ final class Battle {
         }
     }
 
-    func emitDust(_ pos: float3, amount: Int) {
+    func emitDust(_ pos: float3, amount: Int, size: Float = 1) {
         let look = terrain.style.look
-        let base = (look.dirt + look.grassB) * 0.5
+        let base = (look.dirt * 0.7 + look.grassB * 0.3) * 1.15
         for _ in 0..<amount {
             let v = float3(rng.signed() * 1.2, rng.range(0.3, 1.2), rng.signed() * 1.2)
-            particles.append(Particle(pos: pos + float3(rng.signed() * 0.4, 0, rng.signed() * 0.4), vel: v, color: float4(base.x, base.y, base.z, 0.55), size: rng.range(0.5, 0.9), grow: 1.4, life: 0, maxLife: rng.range(0.8, 1.6), gravity: 0, drag: 1.5, additive: 0))
+            particles.append(Particle(pos: pos + float3(rng.signed() * 0.4, 0, rng.signed() * 0.4), vel: v, color: float4(base.x, base.y, base.z, 0.42), size: rng.range(0.6, 1.0) * size, grow: 1.1 * size, life: 0, maxLife: rng.range(1.8, 3.2), gravity: -0.05, drag: 1.4, additive: 0))
         }
     }
 
-    func emitSmoke(_ pos: float3, amount: Int, size: Float) {
+    /// linger scales how long the smoke hangs around (1 = 4–8 seconds).
+    func emitSmoke(_ pos: float3, amount: Int, size: Float, linger: Float = 1) {
         for _ in 0..<amount {
             let v = float3(rng.signed() * 0.8, rng.range(0.3, 1.4), rng.signed() * 0.8)
             let g = rng.range(0.55, 0.75)
-            particles.append(Particle(pos: pos, vel: v, color: float4(g, g, g, 0.6), size: size * rng.range(0.6, 1.2), grow: size * 1.2, life: 0, maxLife: rng.range(1.5, 3.0), gravity: -0.2, drag: 1.2, additive: 0))
+            particles.append(Particle(pos: pos, vel: v, color: float4(g, g, g, 0.4), size: size * rng.range(0.6, 1.2), grow: size * 0.75, life: 0, maxLife: max(0.6, rng.range(4.0, 8.0) * linger), gravity: -0.12, drag: 1.0, additive: 0))
         }
     }
 

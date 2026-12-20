@@ -68,4 +68,24 @@ enum GraphicsQuality: Int, CaseIterable, Identifiable {
         case .ultra: return 120
         }
     }
+
+    /// Light-shaft samples per pixel (0 = off).
+    var shaftSamples: Int {
+        switch self {
+        case .low: return 0
+        case .medium: return 20
+        case .high: return 32
+        case .ultra: return 48
+        }
+    }
+
+    /// How much ambient dust and smoke gets emitted.
+    var effectScale: Float {
+        switch self {
+        case .low: return 0.4
+        case .medium: return 0.7
+        case .high: return 1.0
+        case .ultra: return 1.3
+        }
+    }
 }

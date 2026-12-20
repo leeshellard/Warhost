@@ -46,6 +46,14 @@ final class Game {
     private var lastPlaced: float3?
     private var cinematic = false
 
+    // Replays
+    let recorder = ReplayRecorder()
+    private(set) var replayActive = false
+    var replayTime: Float = 0
+    var replayPlaying = false
+    var replaySpeed: Float = 1
+    private var liveSave: Battle.Saved?
+
     init(style: MapStyle) {
         terrain = Terrain(style: style)
         battle = Battle(terrain: terrain)
@@ -65,8 +73,19 @@ final class Game {
     func update(realDt: Float) {
         let dt = min(realDt, 1.0 / 20.0)
         battle.explosionLog.removeAll()
+        battle.soundEvents.removeAll(keepingCapacity: true)
         shake *= expf(-dt * 6)
         updateCamera(dt: dt)
+        if replayActive {
+            if replayPlaying {
+                replayTime += dt * replaySpeed
+                if replayTime >= recorder.duration { replayTime = recorder.duration; replayPlaying = false }
+            }
+            recorder.apply(replayTime, to: battle, realDt: dt * (replayPlaying ? replaySpeed : 0))
+            battle.tickEffects(dt: dt)
+            SoundEngine.shared.update(events: [], camera: camera, running: false)
+            return
+        }
         if running {
             accumulator += dt * speed
             let step: Float = 1.0 / 60.0
@@ -77,12 +96,14 @@ final class Game {
                 n += 1
             }
             if n == 8 { accumulator = 0 }
+            if started { recorder.record(battle) }
             for e in battle.explosionLog {
                 let d = simd_distance(e.0, camera.target) + camera.distance * 0.5
                 shake = min(1.2, shake + e.1 * 18 / (d * d + 30))
             }
             checkVictory()
         }
+        SoundEngine.shared.update(events: battle.soundEvents, camera: camera, running: running)
     }
 
     private func checkVictory() {
@@ -204,7 +225,7 @@ final class Game {
     }
 
     func mouseDown(at p: CGPoint) {
-        guard let st = state, let hit = pick(viewPoint: p) else { return }
+        guard !replayActive, let st = state, let hit = pick(viewPoint: p) else { return }
         if st.tool == .place {
             placeFormation(at: hit, kind: st.selectedUnit, team: st.selectedTeam, count: Int(st.formationCount), columns: Int(st.formationColumns))
             lastPlaced = hit
@@ -214,7 +235,7 @@ final class Game {
     }
 
     func mouseDragged(to p: CGPoint) {
-        guard let st = state, let hit = pick(viewPoint: p) else { return }
+        guard !replayActive, let st = state, let hit = pick(viewPoint: p) else { return }
         hoverPoint = hit
         if st.tool == .place {
             let t = UnitCatalog.all[st.selectedUnit]
@@ -235,13 +256,36 @@ final class Game {
     // MARK: - Battle control
 
     func start() {
-        if !started { started = true }
+        if !started { started = true; recorder.reset(); recorder.record(battle, force: true); SoundEngine.shared.battleStarted() }
         running = true
     }
 
     func pause() { running = false }
 
+    var canReplay: Bool { started && !recorder.isEmpty }
+
+    func enterReplay() {
+        guard !replayActive else { return }
+        recorder.record(battle, force: true)
+        guard !recorder.isEmpty else { return }
+        running = false
+        liveSave = battle.save()
+        replayActive = true
+        replayTime = 0
+        replayPlaying = true
+    }
+
+    func exitReplay() {
+        guard replayActive else { return }
+        if let s = liveSave { battle.restore(s) }
+        liveSave = nil
+        replayActive = false
+        replayPlaying = false
+    }
+
     func rebuildFromDeployment() {
+        replayActive = false; liveSave = nil
+        recorder.reset()
         battle.clear()
         for d in deployment { battle.addUnit(kind: d.kind, team: d.team, x: d.x, z: d.z, facing: d.facing) }
         running = false
@@ -305,7 +349,8 @@ final class Game {
         case .random:
             var rng = RNG(seed: UInt64(Date().timeIntervalSince1970 * 1000))
             for team in 0..<2 {
-                let faction = Faction.allCases[rng.int(Faction.allCases.count)]
+                let factions = UnitCatalog.playableFactions.filter { $0 != .custom }
+                let faction = factions[rng.int(factions.count)]
                 let units = UnitCatalog.units(of: faction)
                 var x: Float = -90
                 for u in units {
@@ -316,6 +361,40 @@ final class Game {
                     x += 180 / Float(units.count)
                 }
             }
+        case .samuraiVsVikings:
+            army(0, [("Samurai", -25, 35, 120, 30), ("Ashigaru", 35, 32, 160, 40), ("Yumi Archer", 0, 52, 120, 40), ("Teppo Gunner", 0, 60, 60, 30),
+                     ("Ninja", -80, 30, 40, 10), ("Mounted Samurai", 85, 40, 40, 10), ("Shogun", 0, 66, 1, 1)])
+            army(1, [("Raider", -20, 35, 180, 40), ("Shieldmaiden", 40, 33, 120, 30), ("Berserker", -70, 30, 60, 15),
+                     ("Huscarl", 0, 42, 60, 20), ("Bowman", 0, 55, 100, 40), ("Jarl", 0, 48, 1, 1)])
+        case .piratesVsZombies:
+            army(0, [("Deckhand", -20, 35, 160, 40), ("Buccaneer", 25, 40, 100, 40), ("Pirate Musketeer", 0, 52, 100, 50),
+                     ("Grenadier", 0, 58, 40, 20), ("Deck Cannon", -30, 72, 3, 3), ("Deck Cannon", 30, 72, 3, 3), ("Pirate Captain", 0, 64, 1, 1)])
+            army(1, [("Shambler", -10, 40, 750, 70), ("Runner", 60, 40, 150, 30), ("Runner", -80, 40, 120, 30),
+                     ("Bloater", 0, 52, 30, 15), ("Zombie Brute", 0, 60, 4, 4)])
+        case .dinosVsMarines:
+            army(0, [("Space Marine", -10, 45, 60, 20), ("Plasma Marine", 25, 50, 30, 15), ("Assault Marine", 0, 38, 60, 20),
+                     ("Dreadnought", -40, 50, 3, 3), ("Gunship", 0, 70, 2, 2)])
+            army(1, [("Raptor", -40, 40, 140, 30), ("Raptor", 50, 40, 120, 30), ("Triceratops", 0, 48, 12, 6),
+                     ("T-Rex", 0, 60, 3, 3), ("Pteranodon", 0, 70, 14, 7)])
+        case .allFactions:
+            // every team draws a mix of unit types from across all the factions
+            var rng = RNG(seed: UInt64(Date().timeIntervalSince1970 * 1000))
+            let pool = UnitCatalog.all.filter { $0.role != .hero }
+            for team in 0..<2 {
+                var picks: [UnitType] = []
+                while picks.count < 9 {
+                    let u = pool[rng.int(pool.count)]
+                    if !picks.contains(where: { $0.id == u.id }) { picks.append(u) }
+                }
+                var x: Float = -90
+                for u in picks {
+                    let n = max(1, Int(Float(u.defaultCount) * rng.range(1.0, 1.8)))
+                    let cols = max(1, min(n, Int(sqrtf(Float(n)) * 2)))
+                    let back = u.role == .ranged || u.role == .caster || u.role == .siege || u.role == .flying
+                    army(team, [(u.name, x, back ? 60 : 35, n, cols)])
+                    x += 180 / Float(picks.count)
+                }
+            }
         }
         camera.target = float3(0, terrain.height(0, -25), -25)
         camera.distance = s == .epic ? 170 : 90
@@ -324,6 +403,7 @@ final class Game {
 
 enum Scenario: Int, CaseIterable, Identifiable {
     case classic, legionVsUndead, musketLine, giants, dragonsVsModern, aliensVsRobots, epic, random
+    case samuraiVsVikings, piratesVsZombies, dinosVsMarines, allFactions
     var id: Int { rawValue }
     var name: String {
         switch self {
@@ -335,6 +415,10 @@ enum Scenario: Int, CaseIterable, Identifiable {
         case .aliensVsRobots: return "Aliens vs Robots"
         case .epic: return "Epic: 10,000 soldiers"
         case .random: return "Random Armies"
+        case .samuraiVsVikings: return "Samurai vs Vikings"
+        case .piratesVsZombies: return "Pirates vs Zombie Horde"
+        case .dinosVsMarines: return "Dinosaurs vs Space Marines"
+        case .allFactions: return "All Factions Brawl"
         }
     }
 }

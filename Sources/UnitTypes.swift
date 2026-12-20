@@ -3,6 +3,7 @@ import simd
 
 enum Faction: Int, CaseIterable, Identifiable {
     case kingdom, legion, horde, undead, arcane, gunpowder, modern, robots, aliens, beasts
+    case samurai, vikings, pirates, zombies, dinosaurs, spaceMarines, custom
     var id: Int { rawValue }
     var name: String {
         switch self {
@@ -16,6 +17,13 @@ enum Faction: Int, CaseIterable, Identifiable {
         case .robots: return "Robots"
         case .aliens: return "Aliens"
         case .beasts: return "Beasts"
+        case .samurai: return "Samurai"
+        case .vikings: return "Vikings"
+        case .pirates: return "Pirates"
+        case .zombies: return "Zombies"
+        case .dinosaurs: return "Dinosaurs"
+        case .spaceMarines: return "Space Marines"
+        case .custom: return "My Units"
         }
     }
     var symbol: String {
@@ -30,6 +38,13 @@ enum Faction: Int, CaseIterable, Identifiable {
         case .robots: return "cpu"
         case .aliens: return "antenna.radiowaves.left.and.right"
         case .beasts: return "tortoise.fill"
+        case .samurai: return "wind"
+        case .vikings: return "shield.lefthalf.fill"
+        case .pirates: return "flag.fill"
+        case .zombies: return "figure.walk"
+        case .dinosaurs: return "ant.fill"
+        case .spaceMarines: return "bolt.shield.fill"
+        case .custom: return "hammer.fill"
         }
     }
 }
@@ -38,10 +53,10 @@ enum Role: String {
     case melee = "Melee", ranged = "Ranged", cavalry = "Cavalry", giant = "Giant", siege = "Siege", caster = "Caster", hero = "Hero", vehicle = "Vehicle", flying = "Flying"
 }
 
-enum WeaponKind { case none, sword, spear, pike, lance, axe, club, hammer, bow, crossbow, staff, musket, sling, scythe, bomb, rifle, heavyGun, rocketLauncher, laserGun, plasmaGun, blades, claws }
+enum WeaponKind { case none, sword, spear, pike, lance, axe, club, hammer, bow, crossbow, staff, musket, sling, scythe, bomb, rifle, heavyGun, rocketLauncher, laserGun, plasmaGun, blades, claws, katana, cutlass, pistol, bolter, chainsword }
 enum ShieldKind { case none, round, kite, tower }
-enum HeadKind { case bare, cap, helmet, horned, plumed, hood, wizardHat, skull, crown, tricorn, bearskin, greatHelm, combatHelmet, robot, alien, cyclops, bull }
-enum MountKind { case none, horse, wolf, elephant }
+enum HeadKind { case bare, cap, helmet, horned, plumed, hood, wizardHat, skull, crown, tricorn, bearskin, greatHelm, combatHelmet, robot, alien, cyclops, bull, kabuto, jingasa, bandana, spaceHelm }
+enum MountKind { case none, horse, wolf, elephant, raptor, trex, triceratops }
 enum BodyKind { case humanoid, cannon, catapult, tank, dragon, saucer, helicopter, drone }
 
 enum ProjectileKind: Int, CaseIterable {
@@ -67,6 +82,8 @@ struct UnitStats {
     var minRange: Float = 0
     var flyHeight: Float = 0       // cruise altitude for flying units
     var attackAltitude: Float = 0  // altitude while attacking (low enough to be hit)
+    var infects = false            // soldiers it kills rise again as zombies
+    var deathBurst: Float = 0      // explodes for this much damage when killed
     var isFlying: Bool { flyHeight > 0 }
 }
 
@@ -85,6 +102,7 @@ struct UnitVisual {
     var cape = false
     var armored = false
     var glow: float3 = float3(0, 0, 0)
+    var riderless = false          // the mount is the whole creature (dinosaurs)
 }
 
 struct UnitType: Identifiable {
@@ -104,14 +122,39 @@ struct UnitType: Identifiable {
         case .saucer: return 1.8 * visual.scale
         case .helicopter: return 2.8 * visual.scale
         case .drone: return 1.0 * visual.scale
-        default: return (visual.mount == .none ? 1.85 : (visual.mount == .elephant ? 4.2 : 2.6)) * visual.scale
+        default:
+            if visual.riderless {
+                switch visual.mount {
+                case .trex: return 1.9 * visual.scale
+                case .triceratops: return 2.0 * visual.scale
+                default: return 1.5 * visual.scale
+                }
+            }
+            return (visual.mount == .none ? 1.85 : (visual.mount == .elephant ? 4.2 : 2.6)) * visual.scale
         }
     }
 }
 
 enum UnitCatalog {
-    static let all: [UnitType] = build()
+    static let builtIn: [UnitType] = build()
+    /// Built-in units followed by the player's own designs.
+    private(set) static var all: [UnitType] = builtIn + makeCustom(CustomStore.load())
+    private(set) static var custom: [CustomUnitSpec] = CustomStore.load()
+    /// Bumped whenever the catalog changes, so the renderer and battle can catch up.
+    private(set) static var version = 0
     static func units(of faction: Faction) -> [UnitType] { all.filter { $0.faction == faction } }
+    /// Factions that have at least one unit (the custom one may be empty).
+    static var playableFactions: [Faction] { Faction.allCases.filter { f in all.contains(where: { $0.faction == f }) } }
+
+    static func setCustom(_ list: [CustomUnitSpec]) {
+        custom = list
+        all = builtIn + makeCustom(list)
+        version += 1
+        CustomStore.save(list)
+    }
+    private static func makeCustom(_ list: [CustomUnitSpec]) -> [UnitType] {
+        list.enumerated().map { $0.element.makeType(id: builtIn.count + $0.offset) }
+    }
     static func named(_ n: String) -> Int { all.first(where: { $0.name == n })!.id }
 
     private static func build() -> [UnitType] {
@@ -300,6 +343,120 @@ enum UnitCatalog {
         add("Dragon", .beasts, .flying, "Breathes fire from the sky.", count: 2,
             UnitStats(hp: 3800, damage: 70, armor: 0.45, range: 30, cooldown: 1.5, speed: 12, radius: 2.6, mass: 40, splash: 4.5, knockback: 4, projectile: .fireball, projectileSpeed: 34, spread: 0.03, minRange: 3, flyHeight: 22, attackAltitude: 5),
             UnitVisual(skin: rgb(0x9A2A22), armor: rgb(0xD08A3A), body: .dragon, glow: float3(1.0, 0.6, 0.15)))
+
+        // SAMURAI
+        let lacquer = rgb(0x8E1F1A), lacquerDark = rgb(0x231C1C), indigo = rgb(0x2C3550)
+        add("Ashigaru", .samurai, .melee, "Spear levies in wide straw hats.", count: 120,
+            UnitStats(hp: 80, damage: 11, armor: 0.15, range: 2.3, cooldown: 1.0, speed: 3.2, bonusVsMounted: 2.2),
+            UnitVisual(armor: indigo, legs: indigo, head: .jingasa, weapon: .spear, bulk: 0.95))
+        add("Samurai", .samurai, .melee, "Lacquered armour and a razor katana.", count: 70,
+            UnitStats(hp: 160, damage: 24, armor: 0.35, range: 1.4, cooldown: 0.7, speed: 3.4),
+            UnitVisual(armor: lacquer, legs: lacquerDark, head: .kabuto, weapon: .katana, bulk: 1.05, armored: true))
+        add("Yumi Archer", .samurai, .ranged, "Longbow volleys from behind the line.", count: 70,
+            UnitStats(hp: 75, damage: 12, armor: 0.1, range: 65, cooldown: 2.0, speed: 3.2, projectile: .arrow, projectileSpeed: 40, spread: 0.05, minRange: 2),
+            UnitVisual(armor: indigo, legs: lacquerDark, head: .jingasa, weapon: .bow))
+        add("Teppo Gunner", .samurai, .ranged, "Matchlock volleys that punch through armour.", count: 50,
+            UnitStats(hp: 80, damage: 30, armor: 0.1, range: 55, cooldown: 5.0, speed: 3.0, projectile: .bullet, projectileSpeed: 120, spread: 0.06, minRange: 1),
+            UnitVisual(armor: indigo, legs: lacquerDark, head: .jingasa, weapon: .musket))
+        add("Ninja", .samurai, .melee, "Lightning-fast assassin.", count: 30,
+            UnitStats(hp: 70, damage: 30, armor: 0.05, range: 1.3, cooldown: 0.5, speed: 5.8),
+            UnitVisual(skin: rgb(0x1A1A1E), armor: rgb(0x16161A), legs: rgb(0x16161A), head: .hood, weapon: .katana, bulk: 0.85))
+        add("Mounted Samurai", .samurai, .cavalry, "Charging horse archers turned swordsmen.", count: 30,
+            UnitStats(hp: 260, damage: 24, armor: 0.35, range: 1.8, cooldown: 0.8, speed: 9, radius: 0.85, mass: 5, chargeBonus: 2.2, knockback: 2),
+            UnitVisual(armor: lacquer, legs: lacquerDark, head: .kabuto, weapon: .katana, mount: .horse, mountColor: rgb(0x2A1A12), armored: true))
+        add("Shogun", .samurai, .hero, "Warlord in gilded armour.", count: 1,
+            UnitStats(hp: 1100, damage: 55, armor: 0.5, range: 1.6, cooldown: 0.6, speed: 3.6, radius: 0.55, mass: 3, splash: 1.2, knockback: 2),
+            UnitVisual(scale: 1.15, armor: gold, legs: lacquerDark, head: .kabuto, weapon: .katana, bulk: 1.15, cape: true, armored: true))
+
+        // VIKINGS
+        let wool = rgb(0x6E5A44), furCol = rgb(0x5A4632), blue = rgb(0x3A4E6A)
+        add("Raider", .vikings, .melee, "Axe and round shield, eager for plunder.", count: 110,
+            UnitStats(hp: 120, damage: 15, armor: 0.2, range: 1.4, cooldown: 0.9, speed: 3.4),
+            UnitVisual(armor: wool, legs: furCol, head: .helmet, weapon: .axe, shield: .round))
+        add("Berserker", .vikings, .melee, "No armour, no fear, huge axe.", count: 40,
+            UnitStats(hp: 150, damage: 28, armor: 0.0, range: 1.6, cooldown: 0.75, speed: 4.3, chargeBonus: 1.6, splash: 0.9, knockback: 1),
+            UnitVisual(skin: rgb(0xE6B894), armor: rgb(0x4A3A2A), legs: furCol, head: .bare, weapon: .axe, bulk: 1.25))
+        add("Shieldmaiden", .vikings, .melee, "Spear and shield wall.", count: 80,
+            UnitStats(hp: 110, damage: 13, armor: 0.3, range: 2.2, cooldown: 0.9, speed: 3.3, bonusVsMounted: 2),
+            UnitVisual(armor: blue, legs: furCol, head: .helmet, weapon: .spear, shield: .round))
+        add("Huscarl", .vikings, .melee, "Elite mail-clad guard with a war hammer.", count: 40,
+            UnitStats(hp: 210, damage: 24, armor: 0.42, range: 1.6, cooldown: 1.0, speed: 3.0, radius: 0.5, mass: 1.6, splash: 0.8, knockback: 1.5),
+            UnitVisual(armor: steel, legs: wool, head: .helmet, weapon: .hammer, shield: .round, bulk: 1.15, armored: true))
+        add("Bowman", .vikings, .ranged, "Hunting bows at the back.", count: 60,
+            UnitStats(hp: 80, damage: 11, armor: 0.1, range: 58, cooldown: 2.0, speed: 3.3, projectile: .arrow, projectileSpeed: 38, spread: 0.06, minRange: 2),
+            UnitVisual(armor: furCol, legs: wool, head: .hood, weapon: .bow))
+        add("Jarl", .vikings, .hero, "Horned warlord who leads from the front.", count: 1,
+            UnitStats(hp: 1200, damage: 50, armor: 0.45, range: 1.8, cooldown: 0.8, speed: 3.5, radius: 0.6, mass: 3, splash: 1.5, knockback: 3),
+            UnitVisual(scale: 1.2, armor: steel, legs: furCol, head: .horned, weapon: .axe, shield: .round, bulk: 1.25, cape: true, armored: true))
+
+        // PIRATES
+        let navy = rgb(0x26304A), stripe = rgb(0xD8D2C4), redCloth = rgb(0x9A2A2A)
+        add("Deckhand", .pirates, .melee, "Cutlass-swinging boarding party.", count: 110,
+            UnitStats(hp: 90, damage: 13, armor: 0.05, range: 1.3, cooldown: 0.8, speed: 3.6),
+            UnitVisual(armor: stripe, legs: navy, head: .bandana, weapon: .cutlass, bulk: 0.95))
+        add("Buccaneer", .pirates, .ranged, "Flintlock pistols at close range.", count: 60,
+            UnitStats(hp: 90, damage: 20, armor: 0.05, range: 26, cooldown: 2.6, speed: 3.6, projectile: .bullet, projectileSpeed: 110, spread: 0.07, minRange: 1),
+            UnitVisual(armor: redCloth, legs: navy, head: .bandana, weapon: .pistol))
+        add("Pirate Musketeer", .pirates, .ranged, "Long muskets from the rigging.", count: 50,
+            UnitStats(hp: 85, damage: 28, armor: 0.05, range: 60, cooldown: 4.5, speed: 3.2, projectile: .bullet, projectileSpeed: 120, spread: 0.06, minRange: 1),
+            UnitVisual(armor: navy, legs: stripe, head: .tricorn, weapon: .musket))
+        add("Grenadier", .pirates, .ranged, "Lobs smoking powder bombs.", count: 25,
+            UnitStats(hp: 95, damage: 45, armor: 0.05, range: 28, cooldown: 4.0, speed: 3.2, splash: 2.6, knockback: 2.5, projectile: .bomb, projectileSpeed: 20, spread: 0.08, minRange: 4),
+            UnitVisual(armor: stripe, legs: navy, head: .bandana, weapon: .bomb, bulk: 1.1))
+        add("Deck Cannon", .pirates, .siege, "Ship's guns, dragged ashore.", count: 4,
+            UnitStats(hp: 380, damage: 80, armor: 0.3, range: 150, cooldown: 6.5, speed: 1.2, radius: 1.4, mass: 30, splash: 1.8, knockback: 3, projectile: .cannonball, projectileSpeed: 72, spread: 0.035, minRange: 15),
+            UnitVisual(armor: rgb(0x2A2A2A), body: .cannon))
+        add("Pirate Captain", .pirates, .hero, "Feathered hat, fine coat, deadly blade.", count: 1,
+            UnitStats(hp: 950, damage: 45, armor: 0.3, range: 1.5, cooldown: 0.55, speed: 4.0, radius: 0.55, mass: 2.5, splash: 1.0, knockback: 2),
+            UnitVisual(scale: 1.12, armor: redCloth, legs: rgb(0x1A1A1A), head: .tricorn, weapon: .cutlass, bulk: 1.1, cape: true))
+
+        // ZOMBIES
+        let grey = rgb(0x7E8C70), rags = rgb(0x5A5048), ragsDark = rgb(0x3A3430)
+        add("Shambler", .zombies, .melee, "Slow, endless. Its victims join the horde.", count: 220,
+            UnitStats(hp: 90, damage: 12, armor: 0.1, range: 1.2, cooldown: 1.1, speed: 2.2, infects: true),
+            UnitVisual(skin: grey, armor: rags, legs: ragsDark, head: .bare, weapon: .none, bulk: 0.95))
+        add("Runner", .zombies, .melee, "Sprints at the living. Infectious bite.", count: 90,
+            UnitStats(hp: 70, damage: 11, range: 1.1, cooldown: 0.7, speed: 5.6, radius: 0.4, infects: true),
+            UnitVisual(skin: rgb(0x8E9A7A), armor: rgb(0x4A4E5A), legs: ragsDark, head: .bare, weapon: .claws, bulk: 0.85))
+        add("Bloater", .zombies, .melee, "Swollen and toxic. Bursts when killed.", count: 20,
+            UnitStats(hp: 160, damage: 14, range: 1.3, cooldown: 1.4, speed: 1.8, radius: 0.65, mass: 3, infects: true, deathBurst: 70),
+            UnitVisual(scale: 1.1, skin: rgb(0x8FA45A), armor: rgb(0x6A7040), legs: ragsDark, head: .bare, weapon: .none, bulk: 1.7, glow: float3(0.5, 1.0, 0.2)))
+        add("Zombie Brute", .zombies, .giant, "A mutated hulk that hurls bodies aside.", count: 4,
+            UnitStats(hp: 1800, damage: 60, armor: 0.2, range: 2.4, cooldown: 1.5, speed: 3.4, radius: 1.3, mass: 28, splash: 2.4, knockback: 6),
+            UnitVisual(scale: 2.6, skin: rgb(0x6E7E5A), armor: rags, legs: ragsDark, head: .bare, weapon: .none, bulk: 1.5))
+
+        // DINOSAURS
+        add("Raptor", .dinosaurs, .melee, "Pack hunters with killing claws.", count: 70,
+            UnitStats(hp: 170, damage: 26, armor: 0.15, range: 1.4, cooldown: 0.55, speed: 7.0, radius: 0.55, mass: 1.6, chargeBonus: 1.8),
+            UnitVisual(skin: rgb(0x8A6A3E), mount: .raptor, mountColor: rgb(0x8A6A3E), riderless: true))
+        add("Triceratops", .dinosaurs, .cavalry, "Three horns and a thundering charge.", count: 8,
+            UnitStats(hp: 1500, damage: 45, armor: 0.4, range: 2.0, cooldown: 1.3, speed: 5.5, radius: 1.5, mass: 25, chargeBonus: 2.8, splash: 1.8, knockback: 6),
+            UnitVisual(scale: 1.3, mount: .triceratops, mountColor: rgb(0x6E7A52), riderless: true))
+        add("T-Rex", .dinosaurs, .giant, "The tyrant king. Huge bite.", count: 3,
+            UnitStats(hp: 3200, damage: 95, armor: 0.3, range: 2.8, cooldown: 1.6, speed: 5.0, radius: 1.8, mass: 45, splash: 2.6, knockback: 6),
+            UnitVisual(scale: 2.7, mount: .trex, mountColor: rgb(0x5E5236), riderless: true))
+        add("Pteranodon", .dinosaurs, .flying, "Swoops down from the sky.", count: 10,
+            UnitStats(hp: 220, damage: 22, armor: 0.1, range: 2.0, cooldown: 0.9, speed: 10, radius: 1.0, mass: 4, knockback: 2, flyHeight: 10, attackAltitude: 2.2),
+            UnitVisual(scale: 0.42, skin: rgb(0x9A6A4A), armor: rgb(0xC08A5A), body: .dragon))
+
+        // SPACE MARINES
+        let ceramite = rgb(0x2E4E8A), trim = rgb(0xC8A040), marineDark = rgb(0x1E2A40)
+        add("Space Marine", .spaceMarines, .ranged, "Power armour and explosive bolt rounds.", count: 40,
+            UnitStats(hp: 260, damage: 26, armor: 0.4, range: 55, cooldown: 1.5, speed: 3.2, radius: 0.55, mass: 2.2, splash: 0.6, projectile: .bullet, projectileSpeed: 120, spread: 0.04, minRange: 1),
+            UnitVisual(scale: 1.18, skin: marineDark, armor: ceramite, legs: ceramite, head: .spaceHelm, weapon: .bolter, bulk: 1.4, armored: true, glow: float3(1.0, 0.2, 0.15)))
+        add("Assault Marine", .spaceMarines, .melee, "Roaring chainswords up close.", count: 30,
+            UnitStats(hp: 260, damage: 30, armor: 0.4, range: 1.5, cooldown: 0.6, speed: 4.4, radius: 0.55, mass: 2.2, chargeBonus: 1.6, knockback: 1),
+            UnitVisual(scale: 1.18, skin: marineDark, armor: rgb(0x8A2A2A), legs: ceramite, head: .spaceHelm, weapon: .chainsword, bulk: 1.4, armored: true, glow: float3(1.0, 0.2, 0.15)))
+        add("Plasma Marine", .spaceMarines, .ranged, "Overcharged plasma that melts armour.", count: 15,
+            UnitStats(hp: 260, damage: 60, armor: 0.4, range: 50, cooldown: 3.0, speed: 3.0, radius: 0.55, mass: 2.2, splash: 2.4, knockback: 2, projectile: .plasma, projectileSpeed: 50, spread: 0.04, minRange: 3),
+            UnitVisual(scale: 1.18, skin: marineDark, armor: ceramite, legs: ceramite, head: .spaceHelm, weapon: .plasmaGun, bulk: 1.4, armored: true, glow: float3(0.3, 0.8, 1.0)))
+        add("Dreadnought", .spaceMarines, .giant, "Walking war machine with assault cannons.", count: 3,
+            UnitStats(hp: 3000, damage: 22, armor: 0.6, range: 60, cooldown: 0.3, speed: 2.8, radius: 1.5, mass: 45, projectile: .bullet, projectileSpeed: 140, spread: 0.06, minRange: 2),
+            UnitVisual(scale: 2.3, skin: marineDark, armor: ceramite, legs: marineDark, head: .robot, weapon: .heavyGun, bulk: 1.6, armored: true, glow: float3(1.0, 0.6, 0.2)))
+        add("Gunship", .spaceMarines, .flying, "Drop ship that strafes with rockets.", count: 2,
+            UnitStats(hp: 1600, damage: 50, armor: 0.45, range: 80, cooldown: 1.2, speed: 11, radius: 2.0, mass: 22, splash: 2.4, knockback: 2, projectile: .rocket, projectileSpeed: 60, spread: 0.05, minRange: 5, flyHeight: 18, attackAltitude: 7),
+            UnitVisual(armor: ceramite, body: .helicopter))
+        _ = trim
 
         return list
     }

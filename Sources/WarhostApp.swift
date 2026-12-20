@@ -29,6 +29,13 @@ struct WarhostApp: App {
                 Button("Clear Field") { state.clear() }
                     .keyboardShortcut(.delete, modifiers: .command)
                 Divider()
+                Button(state.replaying ? "Back to Battle" : "Watch Replay") { state.replaying ? state.stopReplay() : state.startReplay() }
+                    .keyboardShortcut("y", modifiers: .command)
+                Button("Save Screenshot") { state.takeScreenshot() }
+                    .keyboardShortcut("s", modifiers: [.command, .shift])
+                Button("Design a New Unit…") { state.newCustomUnit() }
+                    .keyboardShortcut("u", modifiers: .command)
+                Divider()
                 ForEach(Scenario.allCases) { s in
                     Button(s.name) { state.load(s) }
                 }

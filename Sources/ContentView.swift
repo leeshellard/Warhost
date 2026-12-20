@@ -5,18 +5,18 @@ import AppKit
 
 private let red = Color(red: 0.90, green: 0.27, blue: 0.22)
 private let blue = Color(red: 0.25, green: 0.50, blue: 0.95)
-private let accent = Color(red: 1.00, green: 0.74, blue: 0.32)
-private let accentDeep = Color(red: 0.96, green: 0.52, blue: 0.20)
-private let hairline = Color.white.opacity(0.09)
-private let tile = Color.white.opacity(0.055)
-private let tileHover = Color.white.opacity(0.10)
+let accent = Color(red: 1.00, green: 0.74, blue: 0.32)
+let accentDeep = Color(red: 0.96, green: 0.52, blue: 0.20)
+let hairline = Color.white.opacity(0.09)
+let tile = Color.white.opacity(0.055)
+let tileHover = Color.white.opacity(0.10)
 
 func teamColor(_ t: Int) -> Color { t == 0 ? red : blue }
 
-private let accentGradient = LinearGradient(gradient: Gradient(colors: [accent, accentDeep]),
+let accentGradient = LinearGradient(gradient: Gradient(colors: [accent, accentDeep]),
                                             startPoint: .topLeading, endPoint: .bottomTrailing)
 
-private func teamGradient(_ t: Int) -> LinearGradient {
+func teamGradient(_ t: Int) -> LinearGradient {
     let c = teamColor(t)
     return LinearGradient(gradient: Gradient(colors: [c.opacity(1), c.opacity(0.72)]),
                           startPoint: .topLeading, endPoint: .bottomTrailing)
@@ -37,7 +37,7 @@ struct Glass: NSViewRepresentable {
     func updateNSView(_ v: NSVisualEffectView, context: Context) { v.material = material }
 }
 
-private struct GlassPanel: ViewModifier {
+struct GlassPanel: ViewModifier {
     var radius: CGFloat
     func body(content: Content) -> some View {
         content
@@ -49,11 +49,11 @@ private struct GlassPanel: ViewModifier {
 }
 
 extension View {
-    fileprivate func glassPanel(_ radius: CGFloat = 18) -> some View { modifier(GlassPanel(radius: radius)) }
+    func glassPanel(_ radius: CGFloat = 18) -> some View { modifier(GlassPanel(radius: radius)) }
 }
 
 /// A plain button that brightens on hover and dips slightly when pressed.
-private struct SoftButtonStyle: ButtonStyle {
+struct SoftButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .scaleEffect(configuration.isPressed ? 0.97 : 1)
@@ -92,6 +92,9 @@ struct ContentView: View {
         .edgesIgnoringSafeArea(.all)
         .background(Color.black)
         .preferredColorScheme(.dark)
+        .sheet(item: $state.editingUnit) { spec in
+            UnitMakerView(state: state, spec: spec, isNew: state.editingIsNew)
+        }
     }
 }
 
@@ -113,6 +116,7 @@ struct Sidebar: View {
                     section("Units", symbol: "person.3.fill") { unitList }
                     section("Formation", symbol: "square.grid.3x3.fill") { formation }
                     section("Battlefield", symbol: "mountain.2.fill") { battlefield }
+                    section("Sound", symbol: "speaker.wave.2.fill") { SoundControls() }
                 }
                 .padding(14)
             }
@@ -205,6 +209,34 @@ struct Sidebar: View {
             ForEach(UnitCatalog.units(of: state.selectedFaction)) { u in
                 UnitRow(unit: u, selected: state.selectedUnit == u.id, team: state.selectedTeam)
                     .onTapGesture { withAnimation(.easeOut(duration: 0.15)) { state.select(unit: u) } }
+                    .overlay(
+                        Group {
+                            if u.faction == .custom {
+                                Button(action: { state.editCustom(u) }) {
+                                    Image(systemName: "slider.horizontal.3").font(.system(size: 11, weight: .semibold))
+                                        .padding(6).background(Circle().fill(Color.black.opacity(0.35)))
+                                }
+                                .buttonStyle(SoftButtonStyle())
+                                .help("Edit this unit")
+                                .padding(.trailing, 8).padding(.bottom, 8)
+                            }
+                        }, alignment: .bottomTrailing)
+            }
+            if state.selectedFaction == .custom {
+                if UnitCatalog.units(of: .custom).isEmpty {
+                    Text("Design your own soldiers: choose a body, weapon, armour and stats.")
+                        .font(.system(size: 11)).foregroundColor(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                Button(action: { state.newCustomUnit() }) {
+                    Label("Design a new unit", systemImage: "plus")
+                        .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 9)
+                        .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(accentGradient))
+                        .foregroundColor(.black.opacity(0.8))
+                }
+                .buttonStyle(SoftButtonStyle())
             }
         }
     }
@@ -474,8 +506,18 @@ struct Overlay: View {
                 .transition(.opacity.combined(with: .move(edge: .trailing)))
             }
 
-            if let w = state.winner {
+            if let w = state.winner, !state.replaying {
                 victory(w)
+            }
+
+            if let shot = state.lastScreenshot {
+                VStack {
+                    Spacer()
+                    ScreenshotToast(state: state, url: shot)
+                        .padding(.bottom, 74)
+                }
+                .frame(maxWidth: .infinity)
+                .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
 
             if let err = state.rendererError {
@@ -484,8 +526,14 @@ struct Overlay: View {
         }
     }
 
-    // Floating playback controls
+    // Floating playback controls (or the replay scrubber while a replay is showing)
     private var transport: some View {
+        Group {
+            if state.replaying { ReplayBar(state: state) } else { liveTransport }
+        }
+    }
+
+    private var liveTransport: some View {
         HStack(spacing: 10) {
             Button(action: { state.toggleRun() }) {
                 HStack(spacing: 7) {
@@ -507,6 +555,10 @@ struct Overlay: View {
 
             iconButton("arrow.counterclockwise", help: "Return every soldier to the deployment you set up") { state.reset() }
             iconButton("trash", help: "Remove every soldier") { state.clear() }
+            if state.started {
+                iconButton("clock.arrow.circlepath", help: "Watch a replay of this battle so far") { state.startReplay() }
+            }
+            iconButton("camera.fill", help: "Save a screenshot of the battlefield to Pictures › Warhost") { state.takeScreenshot() }
 
             Rectangle().fill(hairline).frame(width: 1, height: 24)
 
@@ -649,8 +701,16 @@ struct Overlay: View {
             .font(.system(size: 12, weight: .semibold, design: .rounded))
             .foregroundColor(.white.opacity(0.8))
             HStack(spacing: 10) {
+                Button(action: { state.winner = -1; state.startReplay() }) {
+                    Label("Watch replay", systemImage: "clock.arrow.circlepath")
+                        .font(.system(size: 12, weight: .bold, design: .rounded))
+                        .foregroundColor(.black.opacity(0.85))
+                        .padding(.horizontal, 16).padding(.vertical, 9)
+                        .background(Capsule().fill(accentGradient))
+                }
+                .buttonStyle(SoftButtonStyle())
                 Button(action: { state.reset() }) {
-                    Label("Replay battle", systemImage: "arrow.counterclockwise")
+                    Label("Fight again", systemImage: "arrow.counterclockwise")
                         .font(.system(size: 12, weight: .bold, design: .rounded))
                         .foregroundColor(.black.opacity(0.85))
                         .padding(.horizontal, 16).padding(.vertical, 9)
