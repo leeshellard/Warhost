@@ -1,3 +1,4 @@
+import QuartzCore
 import SwiftUI
 import MetalKit
 
@@ -131,6 +132,13 @@ struct BattleViewport: NSViewRepresentable {
             DispatchQueue.main.async { state.rendererError = "Could not start the Metal renderer." }
         }
         DispatchQueue.main.async { v.window?.makeFirstResponder(v) }
+        if ProcessInfo.processInfo.environment["WARHOST_BENCH"] != nil {
+            // Benchmark: draw on a timer, unsynced, so it runs even when the window is covered.
+            v.isPaused = true
+            v.enableSetNeedsDisplay = false
+            (v.layer as? CAMetalLayer)?.displaySyncEnabled = false
+            Timer.scheduledTimer(withTimeInterval: 0.001, repeats: true) { _ in v.draw() }
+        }
         return v
     }
 

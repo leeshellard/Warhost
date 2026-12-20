@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import AppKit
 
 /// Live numbers for the HUD, kept separate so they don't re-render the sidebar.
 final class HudModel: ObservableObject {
@@ -40,6 +41,11 @@ final class AppState: ObservableObject {
     @Published var winner: Int? = nil
     @Published var showHelp = true
     @Published var showRoster = true
+    var benchStarted = false
+    @Published var quality: GraphicsQuality = .high {
+        didSet { if quality != oldValue && ProcessInfo.processInfo.environment["WARHOST_LOG"] != nil { print("AUTO \(oldValue.name) -> \(quality.name)"); fflush(stdout) } }
+    }
+    @Published var autoQuality = true
     private var rosterStart: [[Int]] = [[], []]
     @Published var rendererError: String?
 
@@ -48,6 +54,46 @@ final class AppState: ObservableObject {
         get { hud.fps }
         set { if hud.fps != newValue { hud.fps = newValue } }
     }
+
+    // MARK: Auto quality
+    // Judged by GPU time per frame, not frame rate: macOS slows down covered windows,
+    // which would make the frame rate look bad when the game itself is fine.
+    private var slowSamples = 0
+    private var fastSamples = 0
+    private var holdUntil = Date().addingTimeInterval(5)   // ignore start-up hitches
+    private var ceiling: GraphicsQuality? = nil              // a level that proved too slow recently
+    private var ceilingUntil = Date.distantPast
+
+    /// Called about twice a second with the average GPU milliseconds per frame.
+    func reportGPU(ms: Double) {
+        guard autoQuality, !benchStarted, ms > 0 else { return }
+        let now = Date()
+        if now < holdUntil { return }
+        if ms > 28 { slowSamples += 1; fastSamples = 0 }
+        else if ms < 10 { fastSamples += 1; slowSamples = 0 }
+        else { slowSamples = 0; fastSamples = 0 }
+
+        if slowSamples >= 4, let lower = GraphicsQuality(rawValue: quality.rawValue - 1) {
+            ceiling = quality; ceilingUntil = now.addingTimeInterval(60)
+            quality = lower
+            slowSamples = 0; holdUntil = now.addingTimeInterval(2.5)
+        } else if fastSamples >= 10, let higher = GraphicsQuality(rawValue: quality.rawValue + 1) {
+            fastSamples = 0
+            if let c = ceiling, now < ceilingUntil, higher.rawValue >= c.rawValue { return }
+            quality = higher
+            holdUntil = now.addingTimeInterval(2.5)
+        }
+    }
+
+    /// Give Auto a moment after loading something new before it judges speed again.
+    func holdAutoQuality(_ seconds: Double = 3) {
+        holdUntil = max(holdUntil, Date().addingTimeInterval(seconds))
+        slowSamples = 0; fastSamples = 0
+    }
+
+    func setQuality(_ q: GraphicsQuality?) {
+        if let q = q { autoQuality = false; quality = q } else { autoQuality = true; ceiling = nil }
+    }
     private var lastRefresh = Date.distantPast
 
     init() {
@@ -55,14 +101,22 @@ final class AppState: ObservableObject {
         selectedUnit = UnitCatalog.named("Swordsman")
         game.state = self
         game.loadScenario(.classic)
-        // optional test camera: WARHOST_CAMERA="distance,pitch,x,z"
-        if let cam = ProcessInfo.processInfo.environment["WARHOST_CAMERA"] {
-            let f = cam.split(separator: ",").compactMap { Float($0) }
-            if f.count >= 2 { game.camera.distance = f[0]; game.camera.pitch = f[1] }
-            if f.count >= 4 { game.camera.target = float3(f[2], game.terrain.height(f[2], f[3]), f[3]) }
-            if f.count >= 5 { game.camera.yaw = f[4] }
+        if let q = ProcessInfo.processInfo.environment["WARHOST_QUALITY"],
+           let gq = GraphicsQuality.allCases.first(where: { $0.name.lowercased() == q.lowercased() }) {
+            quality = gq
+            autoQuality = false
         }
+        applyTestCamera()
         snapshotStart()
+    }
+
+    /// Optional test camera: WARHOST_CAMERA="distance,pitch,x,z,yaw"
+    func applyTestCamera() {
+        guard let cam = ProcessInfo.processInfo.environment["WARHOST_CAMERA"] else { return }
+        let f = cam.split(separator: ",").compactMap { Float($0) }
+        if f.count >= 2 { game.camera.distance = f[0]; game.camera.pitch = f[1] }
+        if f.count >= 4 { game.camera.target = float3(f[2], game.terrain.height(f[2], f[3]), f[3]) }
+        if f.count >= 5 { game.camera.yaw = f[4] }
     }
 
     func select(unit: UnitType) {
@@ -157,6 +211,7 @@ final class AppState: ObservableObject {
 
     func load(_ s: Scenario) {
         winner = nil
+        holdAutoQuality()
         game.loadScenario(s)
         syncRunState()
         snapshotStart()

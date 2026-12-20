@@ -79,7 +79,19 @@ struct MeshBuilder {
     }
 
     /// Box given by a transform applied to the unit cube [-0.5, 0.5]^3.
+    /// When true, builders make a cheaper version for distant soldiers:
+    /// half the segments on round shapes and no tiny details (eyes, brows, buckles).
+    static var lod: Bool { lodLevel > 0 }
+    /// 0 = full detail, 1 = mid-distance, 2 = far away (very cheap).
+    static var lodLevel = 0
+
     mutating func box(_ m: float4x4, _ color: float3) {
+        if MeshBuilder.lod {
+            let ext = max(simd_length(float3(m.columns.0.x, m.columns.0.y, m.columns.0.z)),
+                          max(simd_length(float3(m.columns.1.x, m.columns.1.y, m.columns.1.z)),
+                              simd_length(float3(m.columns.2.x, m.columns.2.y, m.columns.2.z))))
+            if ext < (MeshBuilder.lodLevel >= 2 ? 0.09 : 0.05) { return }
+        }
         let p = [float3(-0.5, -0.5, -0.5), float3(0.5, -0.5, -0.5), float3(0.5, 0.5, -0.5), float3(-0.5, 0.5, -0.5),
                  float3(-0.5, -0.5, 0.5), float3(0.5, -0.5, 0.5), float3(0.5, 0.5, 0.5), float3(-0.5, 0.5, 0.5)].map { m.transformPoint($0) }
         quad(p[4], p[5], p[6], p[7], color) // +z
@@ -99,10 +111,20 @@ struct MeshBuilder {
     }
 
     /// Smooth tapered cylinder (or cone) between two points. `squash` flattens the cross-section along `u`.
-    mutating func cylinder(from a: float3, to b: float3, r0: Float, r1: Float, segments: Int = 7, _ color: float3, caps: Bool = true, squash: Float = 1, flat: Bool = false) {
+    mutating func cylinder(from a: float3, to b: float3, r0: Float, r1: Float, segments segIn: Int = 7, _ color: float3, caps: Bool = true, squash: Float = 1, flat: Bool = false) {
         let axis = b - a
         let len = simd_length(axis)
         if len < 1e-6 { return }
+        var segments = segIn
+        if MeshBuilder.lod {
+            if MeshBuilder.lodLevel >= 2 {
+                if max(r0, r1) < 0.05 && len < 0.35 { return }
+                segments = max(3, segIn / 3)
+            } else {
+                if max(r0, r1) < 0.03 && len < 0.15 { return }
+                segments = max(4, (segIn + 1) / 2)
+            }
+        }
         let d = axis / len
         let helper = abs(d.y) < 0.95 ? float3(0, 1, 0) : float3(1, 0, 0)
         let u = simd_normalize(simd_cross(d, helper))
@@ -140,13 +162,29 @@ struct MeshBuilder {
 
     /// Smooth capsule-ish limb: tapered cylinder with rounded ends.
     mutating func limb(from a: float3, to b: float3, r0: Float, r1: Float, _ color: float3, segments: Int = 9) {
+        if MeshBuilder.lod {
+            cylinder(from: a, to: b, r0: r0, r1: r1, segments: segments, color, caps: true)
+            return
+        }
         cylinder(from: a, to: b, r0: r0, r1: r1, segments: segments, color, caps: false)
         sphere(center: a, radius: float3(r0, r0, r0), rings: 4, segments: segments, color)
         sphere(center: b, radius: float3(r1, r1, r1), rings: 4, segments: segments, color)
     }
 
     /// Smooth ellipsoid.
-    mutating func sphere(center c: float3, radius r: float3, rings: Int = 4, segments: Int = 7, _ color: float3, flat: Bool = false) {
+    mutating func sphere(center c: float3, radius r: float3, rings ringsIn: Int = 4, segments segIn: Int = 7, _ color: float3, flat: Bool = false) {
+        var rings = ringsIn, segments = segIn
+        if MeshBuilder.lod {
+            if MeshBuilder.lodLevel >= 2 {
+                if max(r.x, max(r.y, r.z)) < 0.07 { return }
+                rings = 2
+                segments = max(4, segIn / 3)
+            } else {
+                if max(r.x, max(r.y, r.z)) < 0.03 { return }
+                rings = max(2, (ringsIn + 1) / 2)
+                segments = max(4, (segIn + 1) / 2)
+            }
+        }
         func pt(_ i: Int, _ j: Int) -> float3 {
             let th = Float(i) / Float(rings) * .pi
             let ph = Float(j) / Float(segments) * 2 * .pi

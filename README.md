@@ -16,6 +16,20 @@ Kingdom · Legion · Horde · Undead · Arcane · Gunpowder · Modern · Robots 
 - Metal renderer: HDR, bloom, ACES tonemapping, soft shadows, GPU grass, fog and a procedural sky
 - Jointed soldier models with materials (metal, cloth, leather, skin, hair) and per-soldier variety
 - Five map styles and several preset scenarios
+- Graphics quality setting (Low / Medium / High / Ultra, or Auto, which adjusts to keep the game smooth)
+
+## Performance
+
+10,000-soldier Epic battle on an M1 MacBook Pro at full Retina resolution:
+
+| Quality | fps |
+|---|---|
+| Low | 61 |
+| Medium | 55 |
+| High | 46 |
+| Ultra | 35 |
+
+Run a benchmark yourself with `WARHOST_BENCH=6,15 WARHOST_QUALITY=high build/Warhost.app/Contents/MacOS/Warhost` (scenario number, seconds).
 
 ## Build
 

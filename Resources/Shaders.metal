@@ -68,7 +68,7 @@ static float3 rotZ(float3 p, float a) {
     return float3(p.x * c - p.y * s, p.x * s + p.y * c, p.z);
 }
 
-static float shadowFactor(float4 lp, depth2d<float> sm, sampler ss, float texel) {
+static float shadowFactor(float4 lp, depth2d<float> sm, sampler ss, float texel, float tapsIn) {
     float3 ndc = lp.xyz / lp.w;
     float2 uv = ndc.xy * float2(0.5, -0.5) + 0.5;
     if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || ndc.z > 1.0) return 1.0;
@@ -79,12 +79,13 @@ static float shadowFactor(float4 lp, depth2d<float> sm, sampler ss, float texel)
         float2(0.507, 0.064), float2(0.896, 0.412), float2(-0.322, -0.933), float2(-0.792, -0.598) };
     float rot = fract(sin(dot(uv, float2(12.9898, 78.233))) * 43758.5453) * 6.2831;
     float c = cos(rot), s2 = sin(rot);
+    int n = clamp(int(tapsIn + 0.5), 1, 12);
     float s = 0.0;
-    for (int i = 0; i < 12; i++) {
+    for (int i = 0; i < n; i++) {
         float2 o = float2(taps[i].x * c - taps[i].y * s2, taps[i].x * s2 + taps[i].y * c);
         s += sm.sample_compare(ss, uv + o * texel * 2.2, d);
     }
-    return s / 12.0;
+    return s / float(n);
 }
 
 static float3 applyFog(float3 col, float3 world, constant Uniforms& u) {
@@ -308,7 +309,7 @@ fragment float4 mesh_fragment(MeshOut in [[stage_in]], bool front [[front_facing
     float3 L = u.sunDir.xyz;
     float3 V = normalize(u.cameraPos.xyz - in.world);
     float3 H = normalize(V + L);
-    float sh = shadowFactor(in.lightPos, shadowMap, shadowSampler, u.params.x);
+    float sh = shadowFactor(in.lightPos, shadowMap, shadowSampler, u.params.x, u.params.w);
     float ndl = dot(n, L);
     float diff = clamp((ndl + wrap) / (1.0 + wrap), 0.0, 1.0);
     float3 sunC = toLinear(u.sunColor.rgb) * u.sunDir.w * sh;
@@ -401,7 +402,7 @@ fragment float4 terrain_fragment(TerrainOut in [[stage_in]],
         col = mix(col, float3(0.92, 0.95, 1.0), (1.0 - rockMask) * smoothstep(0.35, 0.6, n1 + n3 * 0.2) * 0.5);
     }
 
-    float sh = shadowFactor(in.lightPos, shadowMap, shadowSampler, u.params.x);
+    float sh = shadowFactor(in.lightPos, shadowMap, shadowSampler, u.params.x, u.params.w);
     float3 lit = lighting(col, n, in.world, sh, u);
 
     if (style == 4) {
@@ -592,7 +593,7 @@ fragment float4 grass_fragment(GrassOut in [[stage_in]],
                                constant Uniforms& u [[buffer(0)]],
                                depth2d<float> shadowMap [[texture(0)]],
                                sampler shadowSampler [[sampler(0)]]) {
-    float sh = shadowFactor(in.lightPos, shadowMap, shadowSampler, u.params.x);
+    float sh = shadowFactor(in.lightPos, shadowMap, shadowSampler, u.params.x, u.params.w);
     float3 base = in.color * mix(0.55, 1.15, in.tipness);
     float3 sun = toLinear(u.sunColor.rgb) * u.sunDir.w * (0.55 + 0.25 * in.tipness) * sh;
     float3 amb = toLinear(u.hemiSky.rgb) * 0.5;

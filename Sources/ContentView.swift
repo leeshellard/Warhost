@@ -249,6 +249,7 @@ struct Sidebar: View {
                     .buttonStyle(SoftButtonStyle())
                 }
             }
+            graphics
             Menu {
                 ForEach(Scenario.allCases) { s in
                     Button(s.name) { state.load(s) }
@@ -261,6 +262,40 @@ struct Sidebar: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(tile))
         }
+    }
+
+    private var graphics: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("Graphics").font(.system(size: 11, weight: .medium))
+                Spacer()
+                Text(state.autoQuality ? "Auto · \(state.quality.name)" : state.quality.name)
+                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                    .foregroundColor(accent)
+            }
+            HStack(spacing: 4) {
+                qualityPill("Auto", on: state.autoQuality) { state.setQuality(nil) }
+                ForEach(GraphicsQuality.allCases) { q in
+                    qualityPill(q.name, on: !state.autoQuality && state.quality == q) { state.setQuality(q) }
+                }
+            }
+            .help("Auto lowers detail when the frame rate drops and raises it again when there's room")
+        }
+        .padding(10)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(tile))
+    }
+
+    private func qualityPill(_ title: String, on: Bool, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 10, weight: .semibold, design: .rounded))
+                .lineLimit(1).minimumScaleFactor(0.7)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 6)
+                .background(Capsule().fill(on ? accent : Color.white.opacity(0.06)))
+                .foregroundColor(on ? Color.black.opacity(0.82) : .secondary)
+        }
+        .buttonStyle(SoftButtonStyle())
     }
 
     private func section<C: View>(_ title: String, symbol: String, @ViewBuilder _ content: () -> C) -> some View {

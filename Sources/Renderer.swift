@@ -65,17 +65,25 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var bloomMips: [MTLTexture] = []
     private var targetSize = CGSize.zero
     private let hdrFormat: MTLPixelFormat = .rgba16Float
-    private let msaa = 4
+    private var msaa = 4
+    private var library: MTLLibrary!
+    private var colorFormat: MTLPixelFormat = .bgra8Unorm_srgb
+    private var quality: GraphicsQuality = .high
+    private var lodBase = 0
     private var depthWrite: MTLDepthStencilState!
     private var depthRead: MTLDepthStencilState!
     private var depthAlways: MTLDepthStencilState!
     private var shadowSampler: MTLSamplerState!
     private var shadowMap: MTLTexture!
-    private let shadowSize = 4096
+    private var shadowSize = 4096
 
     // meshes
     private var meshBuffer: MTLBuffer!
+    private var indexBuffer: MTLBuffer!
+    /// Each mesh is a run of indices (absolute vertex numbers) in indexBuffer.
     private var meshRanges: [(start: Int, count: Int)] = []
+    private var lod2Base = 0
+    private var shadowBuckets: [[InstanceData]] = []
     private var projectileMeshBase = 0
     private var propBase = 0
     enum Prop: Int, CaseIterable { case pine0, pine1, snowPine, oak, deadTree, cactus, rockGray, rockSand, rockDark, rockSnow, banner }
@@ -93,7 +101,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var instanceBuffers: [MTLBuffer] = []
     private var particleBuffers: [MTLBuffer] = []
     private var uniformBuffers: [MTLBuffer] = []
-    private let maxInstances = 90000
+    private let maxInstances = 200000
     private let maxParticles = 50000
     private var buckets: [[InstanceData]] = []
     private var lastTime = CACurrentMediaTime()
@@ -101,6 +109,12 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var fpsFrames = 0
 
     var loadError: String?
+
+    // benchmark (WARHOST_BENCH="scenarioIndex,seconds")
+    private var bench: (start: Double, seconds: Double, frames: Int, gpu: Double, cpu: Double, minFps: Double)?
+    private var gpuTimeLast: Double = 0
+    private var gpuAccum: Double = 0
+    private let gpuLock = NSLock()
 
     init?(view: MTKView, game: Game) {
         guard let dev = view.device ?? MTLCreateSystemDefaultDevice(), let q = dev.makeCommandQueue() else { return nil }
@@ -149,18 +163,12 @@ final class Renderer: NSObject, MTKViewDelegate {
     }
 
     private func buildPipelines(_ view: MTKView) throws {
-        let lib = try device.makeLibrary(source: try loadShaderSource(), options: nil)
-        func fn(_ n: String) -> MTLFunction { lib.makeFunction(name: n)! }
+        library = try device.makeLibrary(source: try loadShaderSource(), options: nil)
+        colorFormat = view.colorPixelFormat
+        try buildScenePipelines()
 
-        func colorDesc(_ v: String, _ f: String) -> MTLRenderPipelineDescriptor {
-            let d = MTLRenderPipelineDescriptor()
-            d.vertexFunction = fn(v)
-            d.fragmentFunction = fn(f)
-            d.colorAttachments[0].pixelFormat = hdrFormat
-            d.depthAttachmentPixelFormat = .depth32Float
-            d.sampleCount = msaa
-            return d
-        }
+        let lib = library!
+        func fn(_ n: String) -> MTLFunction { lib.makeFunction(name: n)! }
         func postDesc(_ f: String, format: MTLPixelFormat) -> MTLRenderPipelineDescriptor {
             let d = MTLRenderPipelineDescriptor()
             d.vertexFunction = fn("fullscreen_vertex")
@@ -168,7 +176,6 @@ final class Renderer: NSObject, MTKViewDelegate {
             d.colorAttachments[0].pixelFormat = format
             return d
         }
-        grassPipeline = try device.makeRenderPipelineState(descriptor: colorDesc("grass_vertex", "grass_fragment"))
         prefilterPipeline = try device.makeRenderPipelineState(descriptor: postDesc("bloom_prefilter", format: hdrFormat))
         downPipeline = try device.makeRenderPipelineState(descriptor: postDesc("bloom_down", format: hdrFormat))
         let up = postDesc("bloom_up", format: hdrFormat)
@@ -193,16 +200,6 @@ final class Renderer: NSObject, MTKViewDelegate {
             return d
         }
 
-        meshPipeline = try device.makeRenderPipelineState(descriptor: colorDesc("mesh_vertex", "mesh_fragment"))
-        terrainPipeline = try device.makeRenderPipelineState(descriptor: colorDesc("terrain_vertex", "terrain_fragment"))
-        skyPipeline = try device.makeRenderPipelineState(descriptor: colorDesc("sky_vertex", "sky_fragment"))
-        let pd = colorDesc("particle_vertex", "particle_fragment")
-        pd.colorAttachments[0].isBlendingEnabled = true
-        pd.colorAttachments[0].sourceRGBBlendFactor = .one
-        pd.colorAttachments[0].destinationRGBBlendFactor = .oneMinusSourceAlpha
-        pd.colorAttachments[0].sourceAlphaBlendFactor = .one
-        pd.colorAttachments[0].destinationAlphaBlendFactor = .oneMinusSourceAlpha
-        particlePipeline = try device.makeRenderPipelineState(descriptor: pd)
         meshShadowPipeline = try device.makeRenderPipelineState(descriptor: shadowDesc("mesh_shadow_vertex"))
         terrainShadowPipeline = try device.makeRenderPipelineState(descriptor: shadowDesc("terrain_shadow_vertex"))
 
@@ -227,17 +224,79 @@ final class Renderer: NSObject, MTKViewDelegate {
         sd.compareFunction = .lessEqual
         shadowSampler = device.makeSamplerState(descriptor: sd)
 
+        makeShadowMap()
+    }
+
+    private func makeShadowMap() {
         let td = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .depth32Float, width: shadowSize, height: shadowSize, mipmapped: false)
         td.usage = [.renderTarget, .shaderRead]
         td.storageMode = .private
         shadowMap = device.makeTexture(descriptor: td)
     }
 
+    /// Pipelines that draw into the multisampled scene; rebuilt when the MSAA level changes.
+    private func buildScenePipelines() throws {
+        let lib = library!
+        func fn(_ n: String) -> MTLFunction { lib.makeFunction(name: n)! }
+        func colorDesc(_ v: String, _ f: String) -> MTLRenderPipelineDescriptor {
+            let d = MTLRenderPipelineDescriptor()
+            d.vertexFunction = fn(v)
+            d.fragmentFunction = fn(f)
+            d.colorAttachments[0].pixelFormat = hdrFormat
+            d.depthAttachmentPixelFormat = .depth32Float
+            d.sampleCount = msaa
+            return d
+        }
+        grassPipeline = try device.makeRenderPipelineState(descriptor: colorDesc("grass_vertex", "grass_fragment"))
+        meshPipeline = try device.makeRenderPipelineState(descriptor: colorDesc("mesh_vertex", "mesh_fragment"))
+        terrainPipeline = try device.makeRenderPipelineState(descriptor: colorDesc("terrain_vertex", "terrain_fragment"))
+        skyPipeline = try device.makeRenderPipelineState(descriptor: colorDesc("sky_vertex", "sky_fragment"))
+        let pd = colorDesc("particle_vertex", "particle_fragment")
+        pd.colorAttachments[0].isBlendingEnabled = true
+        pd.colorAttachments[0].sourceRGBBlendFactor = .one
+        pd.colorAttachments[0].destinationRGBBlendFactor = .oneMinusSourceAlpha
+        pd.colorAttachments[0].sourceAlphaBlendFactor = .one
+        pd.colorAttachments[0].destinationAlphaBlendFactor = .oneMinusSourceAlpha
+        particlePipeline = try device.makeRenderPipelineState(descriptor: pd)
+    }
+
+    /// Apply the chosen graphics quality: MSAA level, shadow map size (resolution and grass are read per frame).
+    private func applyQuality() {
+        let q = game.state?.quality ?? .high
+        if q == quality && msaa == q.msaa && shadowSize == q.shadowMapSize { return }
+        quality = q
+        if msaa != q.msaa {
+            msaa = q.msaa
+            try? buildScenePipelines()
+            hdrMSAA = nil   // forces ensureTargets to recreate
+        }
+        if shadowSize != q.shadowMapSize {
+            shadowSize = q.shadowMapSize
+            makeShadowMap()
+        }
+    }
+
+    private struct VKey: Hashable {
+        let a: float4, b: float4, c: float4, d: float4, e: float4, f: float4
+    }
+
     private func buildMeshes() {
         var all: [MeshVertex] = []
+        var indices: [UInt32] = []
+        // Share identical corners between triangles so the GPU transforms each one once.
         func add(_ v: [MeshVertex]) {
-            meshRanges.append((all.count, v.count))
-            all += v
+            var seen: [VKey: UInt32] = [:]
+            seen.reserveCapacity(v.count / 2)
+            let start = indices.count
+            for x in v {
+                let k = VKey(a: x.posPart, b: x.normalTint, c: x.color, d: x.pivot, e: x.bend, f: x.misc)
+                if let i = seen[k] { indices.append(i); continue }
+                let i = UInt32(all.count)
+                all.append(x)
+                seen[k] = i
+                indices.append(i)
+            }
+            meshRanges.append((start, indices.count - start))
         }
         for t in UnitCatalog.all { add(UnitMeshFactory.build(t)) }
         projectileMeshBase = meshRanges.count
@@ -258,8 +317,17 @@ final class Renderer: NSObject, MTKViewDelegate {
             case .banner: add(PropMeshFactory.banner())
             }
         }
+        lodBase = meshRanges.count
+        MeshBuilder.lodLevel = 1
+        for t in UnitCatalog.all { add(UnitMeshFactory.build(t)) }
+        lod2Base = meshRanges.count
+        MeshBuilder.lodLevel = 2
+        for t in UnitCatalog.all { add(UnitMeshFactory.build(t)) }
+        MeshBuilder.lodLevel = 0
         meshBuffer = device.makeBuffer(bytes: all, length: all.count * MemoryLayout<MeshVertex>.stride, options: .storageModeShared)
+        indexBuffer = device.makeBuffer(bytes: indices, length: indices.count * 4, options: .storageModeShared)
         buckets = Array(repeating: [], count: meshRanges.count)
+        shadowBuckets = Array(repeating: [], count: meshRanges.count)
     }
 
     private func ensureTerrain() {
@@ -303,26 +371,37 @@ final class Renderer: NSObject, MTKViewDelegate {
         let dt = Float(now - lastTime)
         lastTime = now
         fpsAccum += Double(dt); fpsFrames += 1
+        gpuLock.lock(); gpuAccum += gpuTimeLast; gpuLock.unlock()
         if fpsAccum > 0.5 {
             game.state?.fps = Int(Double(fpsFrames) / fpsAccum)
-            fpsAccum = 0; fpsFrames = 0
+            game.state?.reportGPU(ms: gpuAccum / Double(fpsFrames) * 1000)
+            fpsAccum = 0; fpsFrames = 0; gpuAccum = 0
         }
 
         game.viewSize = view.bounds.size
+        let cpu0 = CACurrentMediaTime()
         game.update(realDt: dt)
+        let cpuSim = CACurrentMediaTime() - cpu0
+        benchTick(now: now, dt: Double(dt), cpu: cpuSim, view: view)
         game.state?.refreshCounts(force: false)
         ensureTerrain()
+        applyQuality()
 
         semaphore.wait()
         frameIndex = (frameIndex + 1) % framesInFlight
 
         let uniforms = buildUniforms(view)
         uniformBuffers[frameIndex].contents().storeBytes(of: uniforms, as: Uniforms.self)
-        let draws = fillInstances()
+        let (draws, shadowDraws) = fillInstances()
         let particleCount = fillParticles()
 
         guard let cmd = queue.makeCommandBuffer() else { semaphore.signal(); return }
-        cmd.addCompletedHandler { [weak self] _ in self?.semaphore.signal() }
+        cmd.addCompletedHandler { [weak self] c in
+            guard let self = self else { return }
+            let g = c.gpuEndTime - c.gpuStartTime
+            self.gpuLock.lock(); self.gpuTimeLast = g; self.gpuLock.unlock()
+            self.semaphore.signal()
+        }
 
         // --- shadow pass
         let sp = MTLRenderPassDescriptor()
@@ -339,12 +418,13 @@ final class Renderer: NSObject, MTKViewDelegate {
             enc.setVertexBuffer(uniformBuffers[frameIndex], offset: 0, index: 2)
             enc.drawIndexedPrimitives(type: .triangle, indexCount: terrainIndexCount, indexType: .uint32, indexBuffer: terrainIB, indexBufferOffset: 0)
             enc.setRenderPipelineState(meshShadowPipeline)
-            encodeMeshes(enc, draws)
+            encodeMeshes(enc, shadowDraws)
             enc.endEncoding()
         }
 
         // --- main pass (HDR, multisampled)
-        ensureTargets(view.drawableSize)
+        let sc = CGFloat(quality.renderScale)
+        ensureTargets(CGSize(width: (view.drawableSize.width * sc).rounded(), height: (view.drawableSize.height * sc).rounded()))
         guard let hdrMSAA = hdrMSAA, let depthMSAA = depthMSAA, let hdrResolved = hdrResolved else { cmd.commit(); return }
         let rp = MTLRenderPassDescriptor()
         rp.colorAttachments[0].texture = hdrMSAA
@@ -404,6 +484,33 @@ final class Renderer: NSObject, MTKViewDelegate {
         }
         cmd.present(drawable)
         cmd.commit()
+    }
+
+    private func benchTick(now: Double, dt: Double, cpu: Double, view: MTKView) {
+        if bench == nil, let spec = ProcessInfo.processInfo.environment["WARHOST_BENCH"], let st = game.state, !st.benchStarted {
+            let f = spec.split(separator: ",").compactMap { Double($0) }
+            st.benchStarted = true
+            if let sc = Scenario(rawValue: Int(f.first ?? 6)) { st.load(sc) }
+            st.applyTestCamera()
+            st.toggleRun()
+            // let it warm up for 2 seconds before measuring
+            bench = (now + 2, f.count > 1 ? f[1] : 10, 0, 0, 0, 1e9)
+            return
+        }
+        guard var b = bench, now >= b.start else { return }
+        gpuLock.lock(); let g = gpuTimeLast; gpuLock.unlock()
+        b.frames += 1; b.gpu += g; b.cpu += cpu
+        if dt > 0 { b.minFps = min(b.minFps, 1 / dt) }
+        bench = b
+        if now - b.start >= b.seconds {
+            let n = Double(max(b.frames, 1))
+            let line = String(format: "BENCH quality=%@ drawable=%dx%d units=%d fps=%.1f min=%.1f gpu=%.2fms sim=%.2fms",
+                              game.state?.quality.name ?? "-", Int(view.drawableSize.width), Int(view.drawableSize.height),
+                              game.battle.aliveCount[0] + game.battle.aliveCount[1],
+                              n / (now - b.start), b.minFps, b.gpu / n * 1000, b.cpu / n * 1000)
+            print(line); fflush(stdout)
+            exit(0)
+        }
     }
 
     private func ensureTargets(_ size: CGSize) {
@@ -490,7 +597,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         }
         if game.camera.distance > 220 || heightTexture == nil { return }
         let spacing: Float = 0.3
-        let n: Float = 340
+        let n = Float(quality.grassGrid)
         let c = game.camera.target
         let half = n * spacing * 0.5
         let ox = floorf((c.x - half) / spacing) * spacing
@@ -510,8 +617,10 @@ final class Renderer: NSObject, MTKViewDelegate {
         enc.setVertexBuffer(meshBuffer, offset: 0, index: 0)
         for d in draws {
             let r = meshRanges[d.mesh]
+            if r.count == 0 { continue }
             enc.setVertexBuffer(instanceBuffers[frameIndex], offset: d.offset * MemoryLayout<InstanceData>.stride, index: 1)
-            enc.drawPrimitives(type: .triangle, vertexStart: r.start, vertexCount: r.count, instanceCount: d.count)
+            enc.drawIndexedPrimitives(type: .triangle, indexCount: r.count, indexType: .uint32,
+                                      indexBuffer: indexBuffer, indexBufferOffset: r.start * 4, instanceCount: d.count)
         }
     }
 
@@ -558,64 +667,114 @@ final class Renderer: NSObject, MTKViewDelegate {
         u.accent = f4(look.accent)
         u.team0 = f4(teamColors[0])
         u.team1 = f4(teamColors[1])
-        u.params = float4(1 / Float(shadowSize), Float(game.terrain.style.rawValue), Terrain.battleHalf, 0)
+        u.params = float4(1 / Float(shadowSize), Float(game.terrain.style.rawValue), Terrain.battleHalf, Float(quality.shadowTaps))
         return u
     }
 
-    private func fillInstances() -> [(mesh: Int, offset: Int, count: Int)] {
-        for i in 0..<buckets.count { buckets[i].removeAll(keepingCapacity: true) }
+    /// Fills the instance buffer. Returns draws for the main pass and for the shadow pass.
+    /// Soldiers off screen are skipped in the main pass; the shadow pass only takes things
+    /// inside the shadow map's area, always with the cheapest model.
+    private func fillInstances() -> ([(mesh: Int, offset: Int, count: Int)], [(mesh: Int, offset: Int, count: Int)]) {
+        for i in 0..<buckets.count {
+            buckets[i].removeAll(keepingCapacity: true)
+            shadowBuckets[i].removeAll(keepingCapacity: true)
+        }
         let b = game.battle
         let terrain = game.terrain
         let types = b.types
+        let eye = game.eye
+        let lodD = quality.lodDistance
+        let lod1 = lodD * lodD
+        let lod2 = (lodD * 2.6) * (lodD * 2.6)
+        let vp = game.viewProj
+        let target = game.camera.target
+        let shadowR = clampf(game.camera.distance * 1.15, 35, 260) * 1.05
+        let shadowR2 = shadowR * shadowR
+
+        // Is a sphere (centre p, radius r) at least partly in front of the camera and on screen?
+        func onScreen(_ x: Float, _ y: Float, _ z: Float, _ r: Float) -> Bool {
+            let c = vp * float4(x, y, z, 1)
+            let w = c.w + r * 1.8
+            if w <= 0 { return false }
+            return c.x > -w && c.x < w && c.y > -w && c.y < w
+        }
+
         for i in 0..<b.count {
             let k = Int(b.kind[i])
             let x = b.px[i], z = b.pz[i]
             let y = terrain.height(x, z) + b.alt[i]
             let alive = b.alive[i]
+            let t = types[k]
+            let h = t.height
+            let sdx = x - target.x, sdz = z - target.z
+            let inShadow = sdx * sdx + sdz * sdz < shadowR2
+            let visible = onScreen(x, y + h * 0.5, z, h)
+            if !visible && !inShadow { continue }
+
             let at = b.attackT[i]
-            let atkDur: Float = types[k].visual.body == .humanoid ? 0.45 : 0.9
+            let atkDur: Float = t.visual.body == .humanoid ? 0.45 : 0.9
             let atk: Float = (alive && at >= 0 && at < atkDur) ? at / atkDur : -1
             let death: Float = alive ? 0 : min(b.deathT[i] / 0.7, 1)
-            let siegeFlag: Float = types[k].visual.body == .catapult ? 1 : 0
+            let siegeFlag: Float = t.visual.body == .catapult ? 1 : 0
             let seed = fractf(sinf(Float(i) * 12.9898 + Float(k) * 4.1414) * 43758.547)
-            let humanoid = types[k].visual.body == .humanoid
+            let humanoid = t.visual.body == .humanoid
             let sizeVar: Float = humanoid ? 0.94 + seed * 0.12 : 1
             let moving = alive ? clampf(b.speedNow[i] / max(b.stats[k].speed * 0.5, 0.5), 0, 1) : 0
-            buckets[k].append(InstanceData(posYaw: float4(x, y, z, b.facing[i]),
-                                           anim: float4(b.walk[i], atk, death, Float(b.team[i])),
-                                           extra: float4(sizeVar, 0, b.flash[i], siegeFlag),
-                                           motion: float4(moving, seed, 0, 0)))
+            let inst = InstanceData(posYaw: float4(x, y, z, b.facing[i]),
+                                    anim: float4(b.walk[i], atk, death, Float(b.team[i])),
+                                    extra: float4(sizeVar, 0, b.flash[i], siegeFlag),
+                                    motion: float4(moving, seed, 0, 0))
+            if visible {
+                let ex = x - eye.x, ey = y - eye.y, ez = z - eye.z
+                // big units (giants, dragons, vehicles) stay detailed for longer
+                let sizeK = max(1, h / 2.2)
+                let d2 = (ex * ex + ey * ey + ez * ez) / (sizeK * sizeK)
+                let bucket = d2 > lod2 ? lod2Base + k : (d2 > lod1 ? lodBase + k : k)
+                buckets[bucket].append(inst)
+            }
+            if inShadow { shadowBuckets[lod2Base + k].append(inst) }
         }
         for p in b.projectiles {
             let hv = simd_length(float2(p.vel.x, p.vel.z))
             let yaw = atan2f(p.vel.x, p.vel.z)
             let pitch = atan2f(-p.vel.y, max(hv, 0.001))
+            if !onScreen(p.pos.x, p.pos.y, p.pos.z, 1) { continue }
             buckets[projectileMeshBase + p.kind.rawValue].append(
                 InstanceData(posYaw: float4(p.pos.x, p.pos.y, p.pos.z, yaw), anim: float4(0, -1, 0, Float(p.team)), extra: float4(1, pitch, 0, 0)))
         }
-        for s in b.stuck {
-            let dir = float3(sinf(s.yaw) * cosf(s.pitch), -sinf(s.pitch), cosf(s.yaw) * cosf(s.pitch))
-            let pos = s.pos - dir * (s.kind == .arrow ? 0.2 : 0.1)
-            buckets[projectileMeshBase + s.kind.rawValue].append(
-                InstanceData(posYaw: float4(pos.x, pos.y, pos.z, s.yaw), anim: float4(0, -1, 0, -1), extra: float4(1, s.pitch, 0, 0)))
+        for st in b.stuck {
+            if !onScreen(st.pos.x, st.pos.y, st.pos.z, 1) { continue }
+            let dir = float3(sinf(st.yaw) * cosf(st.pitch), -sinf(st.pitch), cosf(st.yaw) * cosf(st.pitch))
+            let pos = st.pos - dir * (st.kind == .arrow ? 0.2 : 0.1)
+            buckets[projectileMeshBase + st.kind.rawValue].append(
+                InstanceData(posYaw: float4(pos.x, pos.y, pos.z, st.yaw), anim: float4(0, -1, 0, -1), extra: float4(1, st.pitch, 0, 0)))
         }
         for d in terrain.decor {
-            buckets[d.mesh].append(InstanceData(posYaw: float4(d.position.x, d.position.y, d.position.z, d.yaw), anim: float4(0, -1, 0, -1), extra: float4(d.scale, 0, 0, 0)))
+            let inst = InstanceData(posYaw: float4(d.position.x, d.position.y, d.position.z, d.yaw), anim: float4(0, -1, 0, -1), extra: float4(d.scale, 0, 0, 0))
+            let r = 6 * d.scale
+            if onScreen(d.position.x, d.position.y + r * 0.5, d.position.z, r) { buckets[d.mesh].append(inst) }
+            let sdx = d.position.x - target.x, sdz = d.position.z - target.z
+            if sdx * sdx + sdz * sdz < shadowR2 { shadowBuckets[d.mesh].append(inst) }
         }
 
-        var draws: [(mesh: Int, offset: Int, count: Int)] = []
         let ptr = instanceBuffers[frameIndex].contents().bindMemory(to: InstanceData.self, capacity: maxInstances)
         var offset = 0
-        for m in 0..<buckets.count {
-            let n = min(buckets[m].count, maxInstances - offset)
-            if n <= 0 { continue }
-            buckets[m].withUnsafeBufferPointer { src in
-                (ptr + offset).assign(from: src.baseAddress!, count: n)
+        func upload(_ lists: [[InstanceData]]) -> [(mesh: Int, offset: Int, count: Int)] {
+            var draws: [(mesh: Int, offset: Int, count: Int)] = []
+            for m in 0..<lists.count {
+                let n = min(lists[m].count, maxInstances - offset)
+                if n <= 0 { continue }
+                lists[m].withUnsafeBufferPointer { src in
+                    (ptr + offset).assign(from: src.baseAddress!, count: n)
+                }
+                draws.append((m, offset, n))
+                offset += n
             }
-            draws.append((m, offset, n))
-            offset += n
+            return draws
         }
-        return draws
+        let main = upload(buckets)
+        let shadow = upload(shadowBuckets)
+        return (main, shadow)
     }
 
     private func fillParticles() -> Int {
