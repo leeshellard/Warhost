@@ -36,7 +36,7 @@ struct ReplayBar: View {
                 if editing { game.replayPlaying = false; playing = false }
             })
             .accentColor(accent)
-            .frame(width: 300)
+            .frame(minWidth: 70, maxWidth: 300)
             Text(clock(duration)).font(.system(size: 11.5, weight: .semibold, design: .monospaced)).foregroundColor(.secondary).frame(width: 44)
             HStack(spacing: 2) {
                 ForEach([0.25, 0.5, 1.0, 2.0, 4.0], id: \.self) { s in
@@ -53,6 +53,7 @@ struct ReplayBar: View {
             }
             Button(action: { state.stopReplay() }) {
                 Label("Back to battle", systemImage: "xmark")
+                    .fixedSize()
                     .font(.system(size: 11.5, weight: .semibold, design: .rounded))
                     .padding(.horizontal, 12).padding(.vertical, 8)
                     .background(Capsule().fill(Color.white.opacity(0.12)))

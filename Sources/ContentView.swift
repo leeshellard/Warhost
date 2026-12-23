@@ -454,37 +454,22 @@ struct Overlay: View {
                 Spacer()
                 VStack(alignment: .leading, spacing: 10) {
                     if state.showHelp { help }
-                    ZStack {
-                        transport
-                        HStack {
-                            Button(action: { withAnimation(.easeOut(duration: 0.18)) { state.showHelp.toggle() } }) {
-                                Image(systemName: "keyboard")
-                                    .font(.system(size: 13, weight: .semibold))
-                                    .foregroundColor(state.showHelp ? accent : .white)
-                                    .frame(width: 36, height: 36)
-                                    .glassPanel(12)
+                    if state.replaying {
+                        // side by side, so the wide replay bar can never run under the buttons
+                        HStack(spacing: 10) {
+                            helpButton
+                            ReplayBar(state: state).frame(maxWidth: .infinity)
+                            chartButton
+                        }
+                    } else {
+                        ZStack {
+                            liveTransport
+                            HStack {
+                                helpButton
+                                Spacer()
+                                chartButton
+                                statusReadout
                             }
-                            .buttonStyle(SoftButtonStyle())
-                            .help(state.showHelp ? "Hide controls" : "Show controls")
-                            Spacer()
-                            Button(action: { withAnimation(.easeOut(duration: 0.18)) { state.showRoster.toggle() } }) {
-                                Image(systemName: "chart.bar.fill")
-                                    .font(.system(size: 13, weight: .semibold))
-                                    .foregroundColor(state.showRoster ? accent : .white)
-                                    .frame(width: 36, height: 36)
-                                    .glassPanel(12)
-                            }
-                            .buttonStyle(SoftButtonStyle())
-                            .help(state.showRoster ? "Hide troop chart" : "Show troop chart")
-                            HStack(spacing: 10) {
-                                Label("\(hud.fps)", systemImage: "speedometer")
-                                Label("\(hud.redAlive + hud.blueAlive)", systemImage: "person.3.fill")
-                            }
-                            .font(.system(size: 11, weight: .semibold, design: .rounded))
-                            .foregroundColor(.white.opacity(0.75))
-                            .padding(.horizontal, 12).padding(.vertical, 8)
-                            .glassPanel(12)
-                            .help("Frames per second · soldiers alive")
                         }
                     }
                 }
@@ -526,13 +511,43 @@ struct Overlay: View {
         }
     }
 
-    // Floating playback controls (or the replay scrubber while a replay is showing)
-    private var transport: some View {
-        Group {
-            if state.replaying { ReplayBar(state: state) } else { liveTransport }
+    private var helpButton: some View {
+        Button(action: { withAnimation(.easeOut(duration: 0.18)) { state.showHelp.toggle() } }) {
+            Image(systemName: "keyboard")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundColor(state.showHelp ? accent : .white)
+                .frame(width: 36, height: 36)
+                .glassPanel(12)
         }
+        .buttonStyle(SoftButtonStyle())
+        .help(state.showHelp ? "Hide controls" : "Show controls")
     }
 
+    private var chartButton: some View {
+        Button(action: { withAnimation(.easeOut(duration: 0.18)) { state.showRoster.toggle() } }) {
+            Image(systemName: "chart.bar.fill")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundColor(state.showRoster ? accent : .white)
+                .frame(width: 36, height: 36)
+                .glassPanel(12)
+        }
+        .buttonStyle(SoftButtonStyle())
+        .help(state.showRoster ? "Hide troop chart" : "Show troop chart")
+    }
+
+    private var statusReadout: some View {
+        HStack(spacing: 10) {
+            Label("\(hud.fps)", systemImage: "speedometer")
+            Label("\(hud.redAlive + hud.blueAlive)", systemImage: "person.3.fill")
+        }
+        .font(.system(size: 11, weight: .semibold, design: .rounded))
+        .foregroundColor(.white.opacity(0.75))
+        .padding(.horizontal, 12).padding(.vertical, 8)
+        .glassPanel(12)
+        .help("Frames per second · soldiers alive")
+    }
+
+    // Floating playback controls
     private var liveTransport: some View {
         HStack(spacing: 10) {
             Button(action: { state.toggleRun() }) {
