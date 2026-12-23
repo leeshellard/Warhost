@@ -122,34 +122,3 @@ final class ReplayRecorder {
         b.kills = a.kills
     }
 }
-
-import AppKit
-
-enum Screenshots {
-    static var folder: URL {
-        let pics = FileManager.default.urls(for: .picturesDirectory, in: .userDomainMask).first ?? URL(fileURLWithPath: NSHomeDirectory())
-        return pics.appendingPathComponent("Warhost", isDirectory: true)
-    }
-
-    /// Writes a PNG to Pictures/Warhost and copies it to the clipboard.
-    static func save(bgra: Data, width: Int, height: Int) -> URL? {
-        guard let provider = CGDataProvider(data: bgra as CFData),
-              let cs = CGColorSpace(name: CGColorSpace.sRGB),
-              let img = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4, space: cs,
-                                bitmapInfo: CGBitmapInfo(rawValue: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.noneSkipFirst.rawValue),
-                                provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent) else { return nil }
-        let rep = NSBitmapImageRep(cgImage: img)
-        guard let png = rep.representation(using: .png, properties: [:]) else { return nil }
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let f = DateFormatter()
-        f.dateFormat = "yyyy-MM-dd 'at' HH.mm.ss"
-        let url = folder.appendingPathComponent("Warhost \(f.string(from: Date())).png")
-        do { try png.write(to: url) } catch { return nil }
-        DispatchQueue.main.async {
-            let pb = NSPasteboard.general
-            pb.clearContents()
-            pb.writeObjects([NSImage(data: png) ?? NSImage()])
-        }
-        return url
-    }
-}

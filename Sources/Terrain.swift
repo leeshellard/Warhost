@@ -159,7 +159,7 @@ final class Terrain {
     }
 
     /// Decor mesh ids are indices into the renderer's prop table (see Renderer.PropMesh).
-    func scatterDecor(meshFor: (MapStyle, inout RNG) -> Int, rockMesh: Int, bannerMesh: Int) {
+    func scatterDecor(meshFor: (MapStyle, inout RNG) -> Int, rockMesh: Int) {
         var rng = RNG(seed: UInt64(style.rawValue * 977 + 13))
         decor.removeAll()
         var attempts = 0

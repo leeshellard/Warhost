@@ -54,7 +54,7 @@ static float vnoise(float2 p) {
     return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
 }
 
-static float fbm3(float2 p) {
+static float fbm(float2 p) {
     float s = 0.0, a = 0.5;
     for (int i = 0; i < 4; i++) { s += a * vnoise(p); p = p * 2.03 + 17.1; a *= 0.5; }
     return s / 0.9375;
@@ -394,8 +394,8 @@ fragment float4 terrain_fragment(TerrainOut in [[stage_in]],
     float3 n = normalize(in.normal);
     float2 xz = in.world.xz;
     float slope = 1.0 - n.y;
-    float n1 = fbm3(xz * 0.025);
-    float n2 = fbm3(xz * 0.18 + 31.0);
+    float n1 = fbm(xz * 0.025);
+    float n2 = fbm(xz * 0.18 + 31.0);
     float n3 = vnoise(xz * 1.7);
     float n4 = vnoise(xz * 6.0);
 
@@ -406,7 +406,7 @@ fragment float4 terrain_fragment(TerrainOut in [[stage_in]],
     col = mix(col, u.dirt.rgb * (0.9 + 0.2 * n4), dirtMask);
     col = mix(col, u.accent.rgb, smoothstep(0.72, 0.86, n2) * 0.35);
     float rockMask = smoothstep(0.2, 0.36, slope + (n2 - 0.5) * 0.12);
-    float3 rockCol = u.rock.rgb * (0.75 + 0.35 * fbm3(xz * 0.6 + float2(0.0, in.world.y * 0.5)));
+    float3 rockCol = u.rock.rgb * (0.75 + 0.35 * fbm(xz * 0.6 + float2(0.0, in.world.y * 0.5)));
     col = mix(col, rockCol, rockMask);
 
     int style = int(u.params.y + 0.5);
@@ -439,7 +439,7 @@ fragment float4 terrain_fragment(TerrainOut in [[stage_in]],
 
     if (style == 4) {
         // glowing lava cracks in the ash
-        float crack = 1.0 - smoothstep(0.0, 0.025, abs(fbm3(xz * 0.03 + 7.0) - 0.5));
+        float crack = 1.0 - smoothstep(0.0, 0.025, abs(fbm(xz * 0.03 + 7.0) - 0.5));
         crack *= (1.0 - smoothstep(0.0, 0.1, slope)) * (0.6 + 0.4 * sin(u.cameraPos.w * 1.5 + xz.x * 0.05));
         lit += float3(2.4, 0.6, 0.08) * crack;
     }
@@ -481,9 +481,9 @@ fragment float4 sky_fragment(SkyOut in [[stage_in]], constant Uniforms& u [[buff
     // clouds
     if (t > 0.0) {
         float2 uv = dir.xz / (t + 0.15) * 1.3 + float2(u.cameraPos.w * 0.006, 0.0);
-        float c = fbm3(uv);
+        float c = fbm(uv);
         float cloud = smoothstep(0.5, 0.78, c) * smoothstep(0.0, 0.25, t);
-        float3 cloudCol = mix(horizon * 1.05, float3(1.0), 0.6) * (0.85 + 0.3 * fbm3(uv * 2.0 + 4.0));
+        float3 cloudCol = mix(horizon * 1.05, float3(1.0), 0.6) * (0.85 + 0.3 * fbm(uv * 2.0 + 4.0));
         col = mix(col, cloudCol, cloud * 0.85);
     }
 
@@ -601,11 +601,11 @@ vertex GrassOut grass_vertex(uint vid [[vertex_id]], uint iid [[instance_id]],
     float hx = sampleHeight(hm, hs, root + float2(1.5, 0), size, res);
     float hz = sampleHeight(hm, hs, root + float2(0, 1.5), size, res);
     float slope = length(float2(hx - h, hz - h)) / 1.5;
-    float patch = fbm3(root * 0.025);
+    float patch = fbm(root * 0.025);
     float clump = vnoise(root * 0.12 + 3.0);
     float keep = step(r3, g.terrain.z * (0.35 + clump)) * (1.0 - smoothstep(0.35, 0.6, slope));
     // dirt patches on the terrain get no grass
-    keep *= 1.0 - smoothstep(0.58, 0.68, patch * 0.7 + fbm3(root * 0.18 + 31.0) * 0.45);
+    keep *= 1.0 - smoothstep(0.58, 0.68, patch * 0.7 + fbm(root * 0.18 + 31.0) * 0.45);
     // trampled, burnt and bloodied ground
     float3 sc = scarAt(scarTex, hs, root);
     float flatten = smoothstep(0.04, 0.45, sc.r) ;

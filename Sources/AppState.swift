@@ -50,7 +50,7 @@ final class AppState: ObservableObject {
     @Published var showRoster = true
     var benchStarted = false
     @Published var quality: GraphicsQuality = .high {
-        didSet { if quality != oldValue && ProcessInfo.processInfo.environment["WARHOST_LOG"] != nil { print("AUTO \(oldValue.name) -> \(quality.name)"); fflush(stdout) } }
+        didSet { if quality != oldValue && TestOptions.log { print("AUTO \(oldValue.name) -> \(quality.name)"); fflush(stdout) } }
     }
     @Published var autoQuality = true
     private var rosterStart: [[Int]] = [[], []]
@@ -111,24 +111,20 @@ final class AppState: ObservableObject {
         selectedUnit = UnitCatalog.named("Swordsman")
         game.state = self
         game.loadScenario(.classic)
-        if let q = ProcessInfo.processInfo.environment["WARHOST_QUALITY"],
+        if let q = TestOptions.quality,
            let gq = GraphicsQuality.allCases.first(where: { $0.name.lowercased() == q.lowercased() }) {
             quality = gq
             autoQuality = false
         }
-        if let m = ProcessInfo.processInfo.environment["WARHOST_MAP"], let n = Int(m), let ms = MapStyle(rawValue: n) { mapStyle = ms }
-        // test option: WARHOST_AUTOSTART=<scenario number> loads and starts a battle
-        if let a = ProcessInfo.processInfo.environment["WARHOST_AUTOSTART"], let n = Int(a), let sc = Scenario(rawValue: n) {
+        if let n = TestOptions.map, let ms = MapStyle(rawValue: n) { mapStyle = ms }
+        if let n = TestOptions.autostart, let sc = Scenario(rawValue: n) {
             game.loadScenario(sc)
             game.start()
             running = game.running; started = game.started
         }
         applyTestCamera()
         snapshotStart()
-        // test option: WARHOST_REPLAYTEST=<seconds> fights that long, opens the replay,
-        // jumps to the middle, saves a screenshot and quits.
-        if let r = ProcessInfo.processInfo.environment["WARHOST_REPLAYTEST"], let secs = Double(r) {
-            replayTest = true
+        if let secs = TestOptions.replayTest {
             DispatchQueue.main.asyncAfter(deadline: .now() + secs) {
                 self.startReplay()
                 print("REPLAY frames=\(self.game.recorder.frames.count) duration=\(self.game.recorder.duration) active=\(self.replaying)"); fflush(stdout)
@@ -140,11 +136,9 @@ final class AppState: ObservableObject {
             }
         }
     }
-    private var replayTest = false
 
-    /// Optional test camera: WARHOST_CAMERA="distance,pitch,x,z,yaw"
     func applyTestCamera() {
-        guard let cam = ProcessInfo.processInfo.environment["WARHOST_CAMERA"] else { return }
+        guard let cam = TestOptions.camera else { return }
         let f = cam.split(separator: ",").compactMap { Float($0) }
         if f.count >= 2 { game.camera.distance = f[0]; game.camera.pitch = f[1] }
         if f.count >= 4 { game.camera.target = float3(f[2], game.terrain.height(f[2], f[3]), f[3]) }
@@ -279,7 +273,7 @@ final class AppState: ObservableObject {
     }
 
     func screenshotSaved(_ url: URL?) {
-        if replayTest {
+        if TestOptions.replayTest != nil {
             print("SHOT \(url?.path ?? "failed") alive=\(game.battle.aliveCount)"); fflush(stdout)
             stopReplay()
             print("RESTORED alive=\(game.battle.aliveCount) time=\(game.battle.time)"); fflush(stdout)

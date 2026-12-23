@@ -440,7 +440,7 @@ enum UnitCatalog {
             UnitVisual(scale: 0.42, skin: rgb(0x9A6A4A), armor: rgb(0xC08A5A), body: .dragon))
 
         // SPACE MARINES
-        let ceramite = rgb(0x2E4E8A), trim = rgb(0xC8A040), marineDark = rgb(0x1E2A40)
+        let ceramite = rgb(0x2E4E8A), marineDark = rgb(0x1E2A40)
         add("Space Marine", .spaceMarines, .ranged, "Power armour and explosive bolt rounds.", count: 40,
             UnitStats(hp: 260, damage: 26, armor: 0.4, range: 55, cooldown: 1.5, speed: 3.2, radius: 0.55, mass: 2.2, splash: 0.6, projectile: .bullet, projectileSpeed: 120, spread: 0.04, minRange: 1),
             UnitVisual(scale: 1.18, skin: marineDark, armor: ceramite, legs: ceramite, head: .spaceHelm, weapon: .bolter, bulk: 1.4, armored: true, glow: float3(1.0, 0.2, 0.15)))
@@ -456,7 +456,6 @@ enum UnitCatalog {
         add("Gunship", .spaceMarines, .flying, "Drop ship that strafes with rockets.", count: 2,
             UnitStats(hp: 1600, damage: 50, armor: 0.45, range: 80, cooldown: 1.2, speed: 11, radius: 2.0, mass: 22, splash: 2.4, knockback: 2, projectile: .rocket, projectileSpeed: 60, spread: 0.05, minRange: 5, flyHeight: 18, attackAltitude: 7),
             UnitVisual(armor: ceramite, body: .helicopter))
-        _ = trim
 
         return list
     }

@@ -37,13 +37,13 @@ final class SoundEngine {
     }
 
     private init() {
-        if ProcessInfo.processInfo.environment["WARHOST_BENCH"] != nil { return }   // keep benchmarks silent
+        if TestOptions.bench != nil { return }   // keep benchmarks silent
         DispatchQueue.global(qos: .userInitiated).async {
             let made = Synth.makeBank()
             let music = Synth.music()
             let dinLoop = Synth.din()
             let warCry = Synth.warCry()
-            if let dir = ProcessInfo.processInfo.environment["WARHOST_SOUNDDUMP"] {
+            if let dir = TestOptions.soundDump {
                 var all: [(String, [Float])] = [("music", music), ("din", dinLoop), ("warcry", warCry)]
                 for (k, list) in made { for (i, x) in list.enumerated() { all.append(("\(k)-\(i)", x)) } }
                 for (name, x) in all { Synth.writeWAV(x, to: URL(fileURLWithPath: dir).appendingPathComponent(name + ".wav")) }

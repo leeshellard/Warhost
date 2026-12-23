@@ -106,10 +106,6 @@ struct MeshBuilder {
         box(translation(c) * scaling(s), color)
     }
 
-    mutating func boxMinMax(_ lo: float3, _ hi: float3, _ color: float3) {
-        box(center: (lo + hi) * 0.5, size: hi - lo, color)
-    }
-
     /// Smooth tapered cylinder (or cone) between two points. `squash` flattens the cross-section along `u`.
     mutating func cylinder(from a: float3, to b: float3, r0: Float, r1: Float, segments segIn: Int = 7, _ color: float3, caps: Bool = true, squash: Float = 1, flat: Bool = false) {
         let axis = b - a
@@ -285,8 +281,6 @@ struct MeshBuilder {
 // MARK: - Unit meshes
 
 enum UnitMeshFactory {
-    static let teamPlaceholder = float3(1, 1, 1)
-
     static func build(_ t: UnitType) -> [MeshVertex] {
         var b = MeshBuilder()
         let v = t.visual
@@ -1300,13 +1294,6 @@ enum PropMeshFactory {
         var b = MeshBuilder()
         b.sphere(center: float3(0, 0.3, 0), radius: float3(1.2, 0.9, 1.0), rings: 3, segments: 6, color)
         b.sphere(center: float3(0.7, 0.15, 0.4), radius: float3(0.6, 0.5, 0.6), rings: 3, segments: 5, color * 0.9)
-        return b.verts
-    }
-
-    static func banner() -> [MeshVertex] {
-        var b = MeshBuilder()
-        b.cylinder(from: .zero, to: float3(0, 5, 0), r0: 0.07, r1: 0.05, segments: 5, rgb(0x5A4030))
-        b.tinted { m in m.box(center: float3(0.55, 4.3, 0), size: float3(1.0, 1.2, 0.04), float3(1, 1, 1)) }
         return b.verts
     }
 }

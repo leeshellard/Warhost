@@ -92,7 +92,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var shadowBuckets: [[InstanceData]] = []
     private var projectileMeshBase = 0
     private var propBase = 0
-    enum Prop: Int, CaseIterable { case pine0, pine1, snowPine, oak, deadTree, cactus, rockGray, rockSand, rockDark, rockSnow, banner }
+    enum Prop: Int, CaseIterable { case pine0, pine1, snowPine, oak, deadTree, cactus, rockGray, rockSand, rockDark, rockSnow }
 
     // terrain
     private var terrainVB: MTLBuffer!
@@ -329,7 +329,6 @@ final class Renderer: NSObject, MTKViewDelegate {
             case .rockSand: add(PropMeshFactory.rock(rgb(0xB08A5E)))
             case .rockDark: add(PropMeshFactory.rock(rgb(0x3A3634)))
             case .rockSnow: add(PropMeshFactory.rock(rgb(0x8C929A)))
-            case .banner: add(PropMeshFactory.banner())
             }
         }
         lodBase = meshRanges.count
@@ -374,7 +373,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             case .frost: return base + (rng.float() < 0.7 ? Prop.snowPine.rawValue : Prop.pine1.rawValue)
             case .ashen: return base + Prop.deadTree.rawValue
             }
-        }, rockMesh: base + rock, bannerMesh: base + Prop.banner.rawValue)
+        }, rockMesh: base + rock)
     }
 
     // MARK: - Frame
@@ -548,7 +547,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     }
 
     private func benchTick(now: Double, dt: Double, cpu: Double, view: MTKView) {
-        if bench == nil, let spec = ProcessInfo.processInfo.environment["WARHOST_BENCH"], let st = game.state, !st.benchStarted {
+        if bench == nil, let spec = TestOptions.bench, let st = game.state, !st.benchStarted {
             let f = spec.split(separator: ",").compactMap { Double($0) }
             st.benchStarted = true
             if let sc = Scenario(rawValue: Int(f.first ?? 6)) { st.load(sc) }

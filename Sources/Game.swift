@@ -262,8 +262,6 @@ final class Game {
 
     func pause() { running = false }
 
-    var canReplay: Bool { started && !recorder.isEmpty }
-
     func enterReplay() {
         guard !replayActive else { return }
         recorder.record(battle, force: true)

@@ -32,14 +32,14 @@ Kingdom · Legion · Horde · Undead · Arcane · Gunpowder · Modern · Robots 
 
 | Quality | fps |
 |---|---|
-| Low | 105 |
-| Medium | 45 |
-| High | 34–51 |
-| Ultra | 24 |
+| Low | 61–65 |
+| Medium | 52–55 |
+| High | 42 |
+| Ultra | 28–29 |
 
-Figures vary between runs as the laptop warms up.
+Measured over three 8-second runs at each setting, with the display at 60 Hz. Expect lower figures once the laptop is hot: High has dropped to about 32 fps.
 
-Run a benchmark yourself with `WARHOST_BENCH=6,15 WARHOST_QUALITY=high build/Warhost.app/Contents/MacOS/Warhost` (scenario number, seconds).
+Run a benchmark yourself with `WARHOST_BENCH=6,15 WARHOST_QUALITY=high build/Warhost.app/Contents/MacOS/Warhost` (scenario number, seconds). Benchmarks run with sound off. The other developer switches are listed in `Sources/TestOptions.swift`.
 
 ## Build
 

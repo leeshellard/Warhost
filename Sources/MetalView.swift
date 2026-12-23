@@ -133,7 +133,7 @@ struct BattleViewport: NSViewRepresentable {
             DispatchQueue.main.async { state.rendererError = "Could not start the Metal renderer." }
         }
         DispatchQueue.main.async { v.window?.makeFirstResponder(v) }
-        if ProcessInfo.processInfo.environment["WARHOST_BENCH"] != nil {
+        if TestOptions.bench != nil {
             // Benchmark: draw on a timer, unsynced, so it runs even when the window is covered.
             v.isPaused = true
             v.enableSetNeedsDisplay = false
