@@ -4,6 +4,13 @@ import simd
 /// Records the battle a few times a second so it can be scrubbed back through afterwards.
 /// Positions are stored as half floats to keep long battles small.
 final class ReplayRecorder {
+    /// Limits on what one recording may hold. Past either, the older snapshots are thinned out,
+    /// so a very long or very large battle gets coarser steps rather than more memory.
+    static let maxFrames = 1800
+    var maxBytes = 256 << 20
+    /// What one soldier costs in one snapshot: three half floats, four bytes and a 16-bit type id.
+    static let bytesPerSoldier = 12
+
     struct Frame {
         let time: Float
         let count: Int
@@ -18,13 +25,29 @@ final class ReplayRecorder {
     }
 
     private(set) var frames: [Frame] = []
+    /// Memory held by `frames`, in bytes.
+    private(set) var bytes = 0
     private var interval: Float = 0.2
     private var lastTime: Float = -1
 
-    var duration: Float { frames.last.map { $0.time } ?? 0 }
+    /// Battle time of the first snapshot: 0, unless the recording had to start again part-way through a battle.
+    private var origin: Float { frames.first?.time ?? 0 }
+    var duration: Float { frames.last.map { $0.time - origin } ?? 0 }
     var isEmpty: Bool { frames.count < 2 }
 
-    func reset() { frames.removeAll(); interval = 0.2; lastTime = -1 }
+    func reset() { frames.removeAll(); bytes = 0; interval = 0.2; lastTime = -1 }
+
+    /// A unit type was deleted from the catalog. A recording that shows soldiers of that type can no longer
+    /// be drawn, so it starts again from here; otherwise the later type ids just move down by one.
+    func unitTypeRemoved(_ id: Int) {
+        let gone = Int16(id)
+        if frames.contains(where: { $0.kind.contains(gone) }) { reset(); return }
+        for f in frames.indices {
+            frames[f].kind.withUnsafeMutableBufferPointer { k in
+                for i in 0..<k.count where k[i] > gone { k[i] -= 1 }
+            }
+        }
+    }
 
     func record(_ b: Battle, force: Bool = false) {
         if !force && lastTime >= 0 && b.time - lastTime < interval { return }
@@ -47,16 +70,19 @@ final class ReplayRecorder {
             f.flags[i] = (b.alive[i] ? 1 : 0) | (b.team[i] == 1 ? 2 : 0)
         }
         frames.append(f)
-        // keep memory bounded on very long battles: thin out older frames
-        if frames.count > 1800 {
+        bytes += n * ReplayRecorder.bytesPerSoldier
+        // keep memory bounded on very long or very large battles: thin out older frames
+        while frames.count > 2 && (frames.count > ReplayRecorder.maxFrames || bytes > maxBytes) {
             frames = frames.enumerated().filter { $0.offset % 2 == 0 || $0.offset == frames.count - 1 }.map { $0.element }
             interval *= 2
+            bytes = frames.reduce(0) { $0 + $1.count * ReplayRecorder.bytesPerSoldier }
         }
     }
 
     /// Write the battle as it was at time `t` into the live arrays, for the renderer to draw.
     func apply(_ t: Float, to b: Battle, realDt: Float) {
         guard frames.count >= 2 else { return }
+        let t = t + origin
         var lo = 0, hi = frames.count - 1
         if t <= frames[0].time { hi = 0 } else if t >= frames[hi].time { lo = hi } else {
             while hi - lo > 1 { let m = (lo + hi) / 2; if frames[m].time <= t { lo = m } else { hi = m } }

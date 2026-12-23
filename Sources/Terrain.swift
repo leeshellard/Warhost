@@ -73,7 +73,7 @@ final class Terrain {
     static let battleHalf: Float = 150    // playable half-extent
 
     let style: MapStyle
-    private(set) var heights: [Float]
+    let heights: [Float]
     private(set) var vertices: [TerrainVertex] = []
     private(set) var indices: [UInt32] = []
     private(set) var decor: [DecorInstance] = []
@@ -83,14 +83,15 @@ final class Terrain {
         self.style = style
         let res = Terrain.res
         cell = Terrain.size / Float(res - 1)
-        heights = [Float](repeating: 0, count: res * res)
+        var h = [Float](repeating: 0, count: res * res)
         for j in 0..<res {
             for i in 0..<res {
                 let x = -Terrain.size / 2 + Float(i) * cell
                 let z = -Terrain.size / 2 + Float(j) * cell
-                heights[j * res + i] = Terrain.generateHeight(x, z, style: style, seed: seed)
+                h[j * res + i] = Terrain.generateHeight(x, z, style: style, seed: seed)
             }
         }
+        heights = h
         buildMesh()
     }
 

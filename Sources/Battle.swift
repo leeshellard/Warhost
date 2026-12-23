@@ -39,8 +39,26 @@ final class Battle {
     var terrain: Terrain
     private(set) var stats: [UnitStats]
     private(set) var types: [UnitType]
-    private var catalogVersion = UnitCatalog.version
     private(set) var count = 0
+
+    // Per-type lookups as raw pointers, so the hot loops (some on worker threads) read them
+    // without array bookkeeping. Rebuilt whenever the unit catalog changes.
+    private var tStats = UnsafeMutablePointer<UnitStats>.allocate(capacity: 1)
+    private var tHeight = UnsafeMutablePointer<Float>.allocate(capacity: 1)
+    private var tScale = UnsafeMutablePointer<Float>.allocate(capacity: 1)
+    private var tMounted = UnsafeMutablePointer<Bool>.allocate(capacity: 1)
+    /// Living soldiers per team as of the last grid build (read by worker threads).
+    private let teamPresent = UnsafeMutablePointer<Int32>.allocate(capacity: 2)
+
+    private func rebuildTypeTables() {
+        tStats.deallocate(); tHeight.deallocate(); tScale.deallocate(); tMounted.deallocate()
+        let n = max(types.count, 1)
+        tStats = .allocate(capacity: n); tHeight = .allocate(capacity: n); tScale = .allocate(capacity: n); tMounted = .allocate(capacity: n)
+        for (i, t) in types.enumerated() {
+            (tStats + i).initialize(to: t.stats)
+            tHeight[i] = t.height; tScale[i] = t.visual.scale; tMounted[i] = t.isMounted
+        }
+    }
 
     // Structure-of-arrays unit storage (raw pointers so worker threads can write disjoint slots).
     let px = UnsafeMutablePointer<Float>.allocate(capacity: maxUnits)
@@ -112,19 +130,22 @@ final class Battle {
         zombieKind = Int32(UnitCatalog.named("Zombie"))
         shamblerKind = Int32(UnitCatalog.named("Shambler"))
         necroKind = Int32(UnitCatalog.named("Necromancer"))
+        teamPresent[0] = 0; teamPresent[1] = 0
+        rebuildTypeTables()
     }
 
     deinit {
         for p in [px, pz, vx, vz, nx, nz, kbx, kbz, facing, hp, cooldown, walk, attackT, deathT, flash, ability, speedNow, alt] { p.deallocate() }
         kind.deallocate(); team.deallocate(); alive.deallocate(); target.deallocate()
         cellStart.deallocate(); cellItems.deallocate(); cellCursor.deallocate()
+        tStats.deallocate(); tHeight.deallocate(); tScale.deallocate(); tMounted.deallocate(); teamPresent.deallocate()
     }
 
     // MARK: - Spawning / removal
 
     @discardableResult
     func addUnit(kind k: Int, team t: Int, x: Float, z: Float, facing f: Float) -> Bool {
-        guard count < maxUnits else { return false }
+        guard count < maxUnits, k >= 0, k < stats.count else { return false }
         let i = count
         let lim = Terrain.size / 2 - 25
         px[i] = clampf(x, -lim, lim); pz[i] = clampf(z, -lim, lim)
@@ -194,10 +215,13 @@ final class Battle {
     private func buildGrid() {
         let cells = Battle.gridN * Battle.gridN
         cellStart.initialize(repeating: 0, count: cells + 1)
+        var red: Int32 = 0, blue: Int32 = 0
         for i in 0..<count where alive[i] {
             let c = cellCoord(pz[i]) * Battle.gridN + cellCoord(px[i])
             cellStart[c + 1] += 1
+            if team[i] == 0 { red += 1 } else { blue += 1 }
         }
+        teamPresent[0] = red; teamPresent[1] = blue
         for c in 0..<cells { cellStart[c + 1] += cellStart[c] }
         cellCursor.assign(from: cellStart, count: cells + 1)
         for i in 0..<count where alive[i] {
@@ -208,7 +232,8 @@ final class Battle {
     }
 
     private func refreshSamples() {
-        samples = [[], []]
+        samples[0].removeAll(keepingCapacity: true)
+        samples[1].removeAll(keepingCapacity: true)
         let stride = max(1, count / 400)
         var i = frame % stride
         while i < count {
@@ -268,7 +293,8 @@ final class Battle {
             return
         }
         let k = Int(kind[i])
-        let s = stats[k]
+        let tStats = self.tStats
+        let s = tStats[k]
         let myTeam = team[i]
         let x = px[i], z = pz[i]
 
@@ -287,7 +313,7 @@ final class Battle {
         if t >= 0 {
             let dx = px[t] - x, dz = pz[t] - z
             let d = max(sqrtf(dx * dx + dz * dz), 0.001)
-            let reach = s.range + s.radius + stats[Int(kind[t])].radius
+            let reach = s.range + s.radius + tStats[Int(kind[t])].radius
             faceX = dx / d; faceZ = dz / d
             engaged = d < reach * 1.25
             if d > reach * 0.92 {
@@ -318,7 +344,7 @@ final class Battle {
                 while p < e {
                     let j = Int(cellItems[p]); p += 1
                     if j == i { continue }
-                    let sj = stats[Int(kind[j])]
+                    let sj = tStats[Int(kind[j])]
                     if sj.isFlying != s.isFlying { continue }
                     let ox = x - px[j], oz = z - pz[j]
                     let minD = r + sj.radius
@@ -361,12 +387,14 @@ final class Battle {
         let turn = dt * (s.mass > 10 ? 2.5 : 7)
         facing[i] = wrapAngle(facing[i] + clampf(diff, -turn, turn))
 
-        let scale = types[k].visual.scale
-        let stride: Float = types[k].isMounted ? 1.3 : 2.6
+        let scale = tScale[k]
+        let stride: Float = tMounted[k] ? 1.3 : 2.6
         walk[i] += sp * dt * stride / max(scale, 0.6)
     }
 
     private func findTarget(_ i: Int, x: Float, z: Float, team myTeam: UInt8, ranged: Bool, range: Float) -> Int {
+        // nobody left to fight: skip the search (it would scan every ring and find nothing)
+        if teamPresent[myTeam == 0 ? 1 : 0] == 0 { return -1 }
         let gN = Battle.gridN
         let cx = cellCoord(x), cz = cellCoord(z)
         let maxRing = ranged ? min(Int((range + 8) / Battle.cellSize) + 1, 18) : 7
@@ -422,7 +450,7 @@ final class Battle {
             if attackT[i] >= 0 { attackT[i] += dt; if attackT[i] > 1.2 { attackT[i] = -1 } }
             guard alive[i] else { continue }
             let k = Int(kind[i])
-            let s = stats[k]
+            let s = tStats[k]
             cooldown[i] -= dt
 
             if Int32(k) == necroKind {
@@ -432,12 +460,11 @@ final class Battle {
 
             // dust kicked up by anything moving fast on the ground
             if alt[i] < 0.5 && speedNow[i] > 2.2 && particles.count < Int(6000 * effectScale) {
-                let st = stats[k]
-                let heavy: Float = types[k].isMounted || st.mass > 3 ? 0.10 : 0.012
-                let chance = heavy * effectScale * min(1, speedNow[i] / max(st.speed, 1))
+                let heavy: Float = tMounted[k] || s.mass > 3 ? 0.10 : 0.012
+                let chance = heavy * effectScale * min(1, speedNow[i] / max(s.speed, 1))
                 if rng.float() < chance {
                     let h = terrain.height(px[i], pz[i])
-                    emitDust(float3(px[i], h + 0.2, pz[i]), amount: 1, size: st.mass > 3 ? 1.6 : 1)
+                    emitDust(float3(px[i], h + 0.2, pz[i]), amount: 1, size: s.mass > 3 ? 1.6 : 1)
                 }
             }
 
@@ -445,14 +472,14 @@ final class Battle {
             guard t >= 0, alive[t], cooldown[i] <= 0 else { continue }
             let dx = px[t] - px[i], dz = pz[t] - pz[i]
             let d = sqrtf(dx * dx + dz * dz)
-            let reach = s.range + s.radius + stats[Int(kind[t])].radius
+            let reach = s.range + s.radius + tStats[Int(kind[t])].radius
             guard d <= reach else { continue }
             if s.projectile == nil {
                 // need to roughly face the target for melee
                 let want = atan2f(dx, dz)
                 if abs(wrapAngle(want - facing[i])) > 0.9 { continue }
                 // can't reach flyers that are too high up
-                if alt[t] - alt[i] > types[k].height + s.range + 0.5 { continue }
+                if alt[t] - alt[i] > tHeight[k] + s.range + 0.5 { continue }
             }
             cooldown[i] = s.cooldown * rng.range(0.85, 1.15)
             attackT[i] = 0
@@ -465,16 +492,17 @@ final class Battle {
     }
 
     private func melee(_ i: Int, _ t: Int, _ s: UnitStats, dx: Float, dz: Float, d: Float) {
-        let tv = types[Int(kind[i])]
-        switch tv.visual.weapon {
-        case .club, .hammer, .none: sound(tv.visual.riderless ? .bite : .thud, px[t], pz[t])
+        let ki = Int(kind[i])
+        let vis = types[ki].visual, role = types[ki].role
+        switch vis.weapon {
+        case .club, .hammer, .none: sound(vis.riderless ? .bite : .thud, px[t], pz[t])
         case .claws: sound(.bite, px[t], pz[t])
-        default: sound(tv.visual.riderless || tv.visual.body == .dragon ? .bite : .clash, px[t], pz[t])
+        default: sound(vis.riderless || vis.body == .dragon ? .bite : .clash, px[t], pz[t])
         }
-        if (tv.role == .giant || tv.visual.mount == .trex) && tv.visual.head != .robot && rng.float() < 0.3 { sound(.roar, px[i], pz[i]) }
+        if (role == .giant || vis.mount == .trex) && vis.head != .robot && rng.float() < 0.3 { sound(.roar, px[i], pz[i]) }
         var dmg = s.damage * rng.range(0.8, 1.2)
         if s.chargeBonus > 1 && speedNow[i] > s.speed * 0.55 { dmg *= s.chargeBonus }
-        if types[Int(kind[t])].isMounted { dmg *= s.bonusVsMounted }
+        if tMounted[Int(kind[t])] { dmg *= s.bonusVsMounted }
         let myTeam = team[i]
         if s.splash > 0 {
             // ground-pound around the target
@@ -516,7 +544,7 @@ final class Battle {
         }
         types = UnitCatalog.all
         stats = types.map { $0.stats }
-        catalogVersion = UnitCatalog.version
+        rebuildTypeTables()
     }
 
     // MARK: - Save / restore (used around replays)
@@ -590,7 +618,7 @@ final class Battle {
         for e in infected {
             if e.2 > time { keep.append(e); continue }
             let j = e.0
-            guard !alive[j] && j < count else { continue }
+            guard j < count && !alive[j] else { continue }
             kind[j] = shamblerKind
             team[j] = e.1
             hp[j] = stats[Int(shamblerKind)].hp
@@ -622,29 +650,31 @@ final class Battle {
 
     private func damage(_ j: Int, _ raw: Float, dirX: Float, dirZ: Float, knockback: Float, attackerTeam: Int) {
         guard alive[j] else { return }
-        let sj = stats[Int(kind[j])]
+        let kj = Int(kind[j])
+        let sj = tStats[kj]
         let eff = raw * (1 - sj.armor)
         hp[j] -= eff
         flash[j] = min(1, flash[j] + 0.6)
         let h = terrain.height(px[j], pz[j])
-        let height = types[Int(kind[j])].height
+        let height = tHeight[kj]
         let hitPos = float3(px[j], h + alt[j] + height * 0.6, pz[j])
         if sj.armor >= 0.35 && rng.float() < 0.5 {
             emitSparks(hitPos, amount: 3)
         }
-        let undeadLike = types[Int(kind[j])].faction == .undead || types[Int(kind[j])].role == .giant && types[Int(kind[j])].faction == .arcane
+        let faction = types[kj].faction
+        let undeadLike = faction == .undead || types[kj].role == .giant && faction == .arcane
         emitBlood(hitPos, dirX: dirX, dirZ: dirZ, amount: eff > 40 ? 8 : 3, bone: undeadLike)
         if knockback > 0 {
             let k = knockback * 4 / sqrtf(sj.mass)
             kbx[j] += dirX * k; kbz[j] += dirZ * k
         }
         if hp[j] <= 0 {
-            if !undeadLike && alt[j] < 0.5 && types[Int(kind[j])].faction != .robots {
+            if !undeadLike && alt[j] < 0.5 && faction != .robots {
                 scars.splat(px[j], pz[j], radius: 0.5 + sj.radius * 0.6, mud: 0, scorch: 0, blood: 150)
             }
             alive[j] = false
             deathT[j] = 0
-            if sj.deathBurst > 0 { bursts.append((hitPos, team[j] == 0 ? 0 : 1, sj.deathBurst)) }
+            if sj.deathBurst > 0 { bursts.append((hitPos, team[j], sj.deathBurst)) }
             attackT[j] = -1
             aliveCount[Int(team[j])] -= 1
             if attackerTeam >= 0 { kills[attackerTeam] += 1 }
@@ -772,6 +802,7 @@ final class Battle {
     private func updateProjectiles(dt: Float) {
         var w = 0
         let lim = Terrain.size / 2
+        let terrain = self.terrain
         for idx in 0..<projectiles.count {
             var p = projectiles[idx]
             p.age += dt
@@ -811,12 +842,12 @@ final class Battle {
                             while q < e {
                                 let j = Int(cellItems[q]); q += 1
                                 if team[j] == p.team || !alive[j] { continue }
-                                let tj = types[Int(kind[j])]
+                                let kj = Int(kind[j])
                                 let dx = px[j] - p.pos.x, dz = pz[j] - p.pos.z
-                                let rr = tj.stats.radius + 0.2
+                                let rr = tStats[kj].radius + 0.2
                                 if dx * dx + dz * dz > rr * rr { continue }
                                 let base = terrain.height(px[j], pz[j]) + alt[j]
-                                if p.pos.y < base + tj.height && p.pos.y > base - 0.3 { hit = j; break search }
+                                if p.pos.y < base + tHeight[kj] && p.pos.y > base - 0.3 { hit = j; break search }
                             }
                         }
                     }
@@ -825,8 +856,7 @@ final class Battle {
                             explode(p)
                             dead = true
                         } else {
-                            var dmg = p.damage * rng.range(0.85, 1.15)
-                            if p.kind == .bolt || p.kind == .bullet { dmg *= 1 } // armour piercing handled by high base
+                            let dmg = p.damage * rng.range(0.85, 1.15)
                             let vl = max(simd_length(float2(p.vel.x, p.vel.z)), 0.01)
                             damage(hit, dmg, dirX: p.vel.x / vl, dirZ: p.vel.z / vl, knockback: p.knockback, attackerTeam: Int(p.team))
                             if p.kind == .cannonball {
@@ -914,8 +944,11 @@ final class Battle {
 
     private func updateParticles(dt: Float) {
         var w = 0
-        for i in 0..<particles.count {
-            var p = particles[i]
+        let terrain = self.terrain
+        let wind = self.wind
+        particles.withUnsafeMutableBufferPointer { buf in
+        for i in 0..<buf.count {
+            var p = buf[i]
             p.life += dt
             if p.life >= p.maxLife { continue }
             p.vel.y -= p.gravity * dt
@@ -932,8 +965,9 @@ final class Battle {
                 let g = terrain.height(p.pos.x, p.pos.z)
                 if p.pos.y < g + 0.02 { p.pos.y = g + 0.02; p.vel = .zero }
             }
-            particles[w] = p
+            buf[w] = p
             w += 1
+        }
         }
         particles.removeLast(particles.count - w)
         if particles.count > 45000 { particles.removeFirst(particles.count - 45000) }

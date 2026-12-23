@@ -7,7 +7,7 @@ APP=build/Warhost.app
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
-swiftc -O -parse-as-library -target arm64-apple-macos11.0 \
+swiftc -O -wmo -parse-as-library -target arm64-apple-macos11.0 \
   Sources/*.swift -o "$APP/Contents/MacOS/Warhost"
 
 cp Resources/Shaders.metal "$APP/Contents/Resources/"

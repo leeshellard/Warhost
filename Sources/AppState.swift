@@ -33,7 +33,14 @@ final class AppState: ObservableObject {
     @Published var tool: Tool = .place
     @Published var eraseRadius: Double = 8
     @Published var mapStyle: MapStyle = .vale {
-        didSet { if mapStyle != oldValue { game.setMap(mapStyle); syncRunState() } }
+        didSet {
+            guard mapStyle != oldValue else { return }
+            // a new map returns the armies to their deployment, so the old result and any open replay go with it
+            winner = nil
+            replaying = false
+            game.setMap(mapStyle)
+            syncRunState()
+        }
     }
     @Published var speed: Double = 1 { didSet { game.speed = Float(speed) } }
     @Published var running = false
@@ -182,9 +189,10 @@ final class AppState: ObservableObject {
         var list = UnitCatalog.custom
         guard let i = list.firstIndex(where: { $0.id == spec.id }) else { editingUnit = nil; return }
         let removedId = UnitCatalog.builtIn.count + i
+        if replaying { stopReplay() }   // back to the live battle before its unit types change
         list.remove(at: i)
         UnitCatalog.setCustom(list)
-        game.battle.refreshCatalog(removed: removedId)
+        game.unitTypeRemoved(removedId)
         rosterStart = [[], []]
         editingUnit = nil
         if let first = UnitCatalog.units(of: .custom).first { select(unit: first) } else { selectedUnit = UnitCatalog.named("Swordsman") }
@@ -254,7 +262,6 @@ final class AppState: ObservableObject {
         if game.running {
             game.pause()
         } else {
-            if winner != nil { return }
             if !game.started { snapshotStart() }
             game.start()
         }

@@ -128,11 +128,11 @@ final class SoundEngine {
             let pan = max(-0.9, min(0.9, (off.x * right.x + off.z * right.y) / (40 + camera.distance * 0.3)))
             let v = voices[voiceCursor]
             voiceCursor = (voiceCursor + 1) % voices.count
-            v.stop()
             v.volume = min(1, vol)
             v.pan = pan
-            v.scheduleBuffer(list[Int.random(in: 0..<list.count)], at: nil, options: [], completionHandler: nil)
-            v.play()
+            // The voices have been playing since start-up, so .interrupts swaps the new sound in directly.
+            // (Stopping and restarting the player here used to block the game for several milliseconds per sound.)
+            v.scheduleBuffer(list[Int.random(in: 0..<list.count)], at: nil, options: .interrupts, completionHandler: nil)
         }
     }
 

@@ -9,6 +9,8 @@ struct Uniforms {
     float4 camRight;
     float4 camUp;
     float4 sunDir;      // xyz, w = intensity
+    // Every colour below arrives in linear light: the renderer converts them once per frame,
+    // so the shaders must not run toLinear() on them again.
     float4 sunColor;
     float4 hemiSky;
     float4 hemiGround;
@@ -22,7 +24,7 @@ struct Uniforms {
     float4 accent;
     float4 team0;
     float4 team1;
-    float4 params;      // x = shadow texel, y = map style, z = battle half extent, w = unused
+    float4 params;      // x = shadow texel, y = map style, z = battle half extent, w = shadow samples per pixel
 };
 
 struct MeshVertex { float4 posPart; float4 normalTint; float4 color; float4 pivot; float4 bend; float4 misc; };
@@ -94,11 +96,11 @@ static float3 applyFog(float3 col, float3 world, constant Uniforms& u) {
     float f = 1.0 - exp(-dist * u.fogColor.w);
     float3 v = toP / max(dist, 0.001);
     float sunAmt = pow(max(dot(v, u.sunDir.xyz), 0.0), 8.0);
-    float3 fogCol = toLinear(u.fogColor.rgb) * 1.1 + toLinear(u.sunColor.rgb) * sunAmt * 0.5;
+    float3 fogCol = u.fogColor.rgb * 1.1 + u.sunColor.rgb * sunAmt * 0.5;
     return mix(col, fogCol, clamp(f, 0.0, 1.0));
 }
 
-// Battlefield scar map: R = trampled mud, G = scorch, B = blood (see ScarMap.swift).
+// Battlefield scar map: R = trampled mud, G = scorch, B = blood (see Scars.swift).
 constant float SCAR_HALF = 180.0;
 static float3 scarAt(texture2d<float> st, sampler s, float2 xz) {
     float2 uv = (xz + SCAR_HALF) / (2.0 * SCAR_HALF);
@@ -108,8 +110,8 @@ static float3 scarAt(texture2d<float> st, sampler s, float2 xz) {
 
 static float3 lighting(float3 base, float3 n, float3 world, float shadow, constant Uniforms& u) {
     float ndl = max(dot(n, u.sunDir.xyz), 0.0);
-    float3 sun = toLinear(u.sunColor.rgb) * u.sunDir.w * ndl * shadow;
-    float3 amb = mix(toLinear(u.hemiGround.rgb), toLinear(u.hemiSky.rgb), n.y * 0.5 + 0.5) * 0.55;
+    float3 sun = u.sunColor.rgb * u.sunDir.w * ndl * shadow;
+    float3 amb = mix(u.hemiGround.rgb, u.hemiSky.rgb, n.y * 0.5 + 0.5) * 0.55;
     float3 v = normalize(u.cameraPos.xyz - world);
     float rim = pow(1.0 - max(dot(n, v), 0.0), 3.0) * 0.45;
     return base * (sun + amb * (1.0 + rim));
@@ -282,8 +284,9 @@ fragment float4 mesh_fragment(MeshOut in [[stage_in]], bool front [[front_facing
     float seed = in.seed;
     float3 base = toLinear(in.color);
     if (in.tint > 0.0) {
-        float3 tc = in.team < -0.5 ? float3(0.75, 0.68, 0.55) : (in.team < 0.5 ? u.team0.rgb : u.team1.rgb);
-        base = mix(base, base * toLinear(tc) * 1.15, in.tint);
+        // neutral tint = toLinear(float3(0.75, 0.68, 0.55)); the team colours arrive already linear
+        float3 tc = in.team < -0.5 ? float3(0.5310493, 0.4280747, 0.2684095) : (in.team < 0.5 ? u.team0.rgb : u.team1.rgb);
+        base = mix(base, base * tc * 1.15, in.tint);
     }
 
     // per-soldier variety
@@ -320,9 +323,9 @@ fragment float4 mesh_fragment(MeshOut in [[stage_in]], bool front [[front_facing
     float sh = shadowFactor(in.lightPos, shadowMap, shadowSampler, u.params.x, u.params.w);
     float ndl = dot(n, L);
     float diff = clamp((ndl + wrap) / (1.0 + wrap), 0.0, 1.0);
-    float3 sunC = toLinear(u.sunColor.rgb) * u.sunDir.w * sh;
+    float3 sunC = u.sunColor.rgb * u.sunDir.w * sh;
     float ao = in.ao;
-    float3 amb = mix(toLinear(u.hemiGround.rgb), toLinear(u.hemiSky.rgb), n.y * 0.5 + 0.5) * 0.6 * ao;
+    float3 amb = mix(u.hemiGround.rgb, u.hemiSky.rgb, n.y * 0.5 + 0.5) * 0.6 * ao;
 
     float kd = mix(1.0, 0.25, metal);
     float3 col = base * (sunC * diff * kd * mix(0.75, 1.0, ao) + amb * kd);
@@ -339,8 +342,8 @@ fragment float4 mesh_fragment(MeshOut in [[stage_in]], bool front [[front_facing
     // metals reflect the sky and ground
     if (metal > 0.5) {
         float3 R = reflect(-V, n);
-        float3 sky = mix(toLinear(u.skyHorizon.rgb), toLinear(u.skyTop.rgb), clamp(R.y, 0.0, 1.0));
-        float3 ground = toLinear(u.hemiGround.rgb) * 0.4;
+        float3 sky = mix(u.skyHorizon.rgb, u.skyTop.rgb, clamp(R.y, 0.0, 1.0));
+        float3 ground = u.hemiGround.rgb * 0.4;
         float3 env = mix(ground, sky, smoothstep(-0.15, 0.1, R.y));
         float fv = pow(1.0 - max(dot(V, n), 0.0), 5.0);
         col += env * (base * 0.7 + fv * 0.5) * ao * 0.9;
@@ -351,7 +354,7 @@ fragment float4 mesh_fragment(MeshOut in [[stage_in]], bool front [[front_facing
 
     // rim light from the sky
     float rim = pow(1.0 - max(dot(n, V), 0.0), 3.0);
-    col += rim * toLinear(u.hemiSky.rgb) * 0.12 * ao;
+    col += rim * u.hemiSky.rgb * 0.12 * ao;
 
     col += base * in.emissive * 2.6;
     col = mix(col, float3(2.0, 1.6, 1.4), in.flash * 0.25);
@@ -396,14 +399,14 @@ fragment float4 terrain_fragment(TerrainOut in [[stage_in]],
     float n3 = vnoise(xz * 1.7);
     float n4 = vnoise(xz * 6.0);
 
-    float3 grass = mix(toLinear(u.grassA.rgb), toLinear(u.grassB.rgb), smoothstep(0.3, 0.72, n1));
+    float3 grass = mix(u.grassA.rgb, u.grassB.rgb, smoothstep(0.3, 0.72, n1));
     grass *= 0.86 + 0.22 * n3 + 0.08 * n4;
     float3 col = grass;
     float dirtMask = smoothstep(0.6, 0.72, n1 * 0.7 + n2 * 0.45);
-    col = mix(col, toLinear(u.dirt.rgb) * (0.9 + 0.2 * n4), dirtMask);
-    col = mix(col, toLinear(u.accent.rgb), smoothstep(0.72, 0.86, n2) * 0.35);
+    col = mix(col, u.dirt.rgb * (0.9 + 0.2 * n4), dirtMask);
+    col = mix(col, u.accent.rgb, smoothstep(0.72, 0.86, n2) * 0.35);
     float rockMask = smoothstep(0.2, 0.36, slope + (n2 - 0.5) * 0.12);
-    float3 rockCol = toLinear(u.rock.rgb) * (0.75 + 0.35 * fbm3(xz * 0.6 + float2(0.0, in.world.y * 0.5)));
+    float3 rockCol = u.rock.rgb * (0.75 + 0.35 * fbm3(xz * 0.6 + float2(0.0, in.world.y * 0.5)));
     col = mix(col, rockCol, rockMask);
 
     int style = int(u.params.y + 0.5);
@@ -418,7 +421,7 @@ fragment float4 terrain_fragment(TerrainOut in [[stage_in]],
     float mud = smoothstep(0.08, 0.55, sc.r + breakup * 0.35);
     // churned ruts: fine streaky noise, darker and wetter than the natural dirt patches
     float ruts = vnoise(xz * float2(9.0, 2.5)) * 0.5 + vnoise(xz * float2(2.5, 9.0)) * 0.5;
-    float3 mudCol = toLinear(u.dirt.rgb) * float3(0.42, 0.36, 0.30) * (0.65 + 0.6 * ruts);
+    float3 mudCol = u.dirt.rgb * float3(0.42, 0.36, 0.30) * (0.65 + 0.6 * ruts);
     col = mix(col, mudCol, mud * 0.92);
     float scorch = smoothstep(0.06, 0.6, sc.g + breakup * 0.3);
     col = mix(col, float3(0.022, 0.019, 0.017) * (0.7 + 0.6 * n3), scorch * 0.93);
@@ -430,7 +433,7 @@ fragment float4 terrain_fragment(TerrainOut in [[stage_in]],
     // wet mud and blood catch a little light
     float3 V = normalize(u.cameraPos.xyz - in.world);
     float spec = pow(max(dot(n, normalize(V + u.sunDir.xyz)), 0.0), 40.0);
-    lit += toLinear(u.sunColor.rgb) * u.sunDir.w * spec * (mud * 0.08 + blood * 0.15) * sh;
+    lit += u.sunColor.rgb * u.sunDir.w * spec * (mud * 0.08 + blood * 0.15) * sh;
     // embers glow in fresh scorch marks
     lit += float3(1.8, 0.45, 0.08) * smoothstep(0.85, 1.0, sc.g) * smoothstep(0.55, 0.9, vnoise(xz * 2.3 + u.cameraPos.w * 0.4)) * 0.6;
 
@@ -470,10 +473,10 @@ fragment float4 sky_fragment(SkyOut in [[stage_in]], constant Uniforms& u [[buff
     float4 near = u.invViewProj * float4(in.ndc, 0.0, 1.0);
     float3 dir = normalize(far.xyz / far.w - near.xyz / near.w);
     float t = dir.y;
-    float3 horizon = toLinear(u.skyHorizon.rgb);
-    float3 top = toLinear(u.skyTop.rgb);
+    float3 horizon = u.skyHorizon.rgb;
+    float3 top = u.skyTop.rgb;
     float3 col = mix(horizon, top, pow(clamp(t, 0.0, 1.0), 0.55));
-    if (t < 0.0) col = mix(horizon, toLinear(u.fogColor.rgb), clamp(-t * 4.0, 0.0, 1.0));
+    if (t < 0.0) col = mix(horizon, u.fogColor.rgb, clamp(-t * 4.0, 0.0, 1.0));
 
     // clouds
     if (t > 0.0) {
@@ -485,7 +488,7 @@ fragment float4 sky_fragment(SkyOut in [[stage_in]], constant Uniforms& u [[buff
     }
 
     float sd = max(dot(dir, u.sunDir.xyz), 0.0);
-    float3 sunC = toLinear(u.sunColor.rgb);
+    float3 sunC = u.sunColor.rgb;
     col += sunC * pow(sd, 900.0) * 30.0;
     col += sunC * pow(sd, 12.0) * 0.35;
     return float4(col * 1.6, 0.0);   // alpha 0 marks sky for the light shafts
@@ -513,7 +516,7 @@ vertex ParticleOut particle_vertex(uint vid [[vertex_id]], uint iid [[instance_i
     ParticleOut o;
     o.position = u.viewProj * float4(wp, 1.0);
     o.uv = c;
-    o.color = p.color;
+    o.color = float4(toLinear(p.color.rgb), p.color.a);   // once per corner instead of once per pixel
     o.additive = p.extra.x;
     o.seed = p.extra.y;
     o.age = p.extra.z;
@@ -525,7 +528,7 @@ fragment float4 particle_fragment(ParticleOut in [[stage_in]], constant Uniforms
     float d = length(in.uv);
     if (d > 1.0) discard_fragment();
     float soft;
-    float3 col = toLinear(in.color.rgb);
+    float3 col = in.color.rgb;   // made linear in the vertex stage
     if (in.additive > 0.5) {
         soft = pow(1.0 - d, 1.6);
         col *= 5.0;
@@ -538,7 +541,7 @@ fragment float4 particle_fragment(ParticleOut in [[stage_in]], constant Uniforms
         float3 toCam = normalize(u.cameraPos.xyz - in.world);
         float3 nrm = normalize(u.camRight.xyz * in.uv.x + u.camUp.xyz * in.uv.y + toCam * sqrt(max(0.0, 1.0 - d * d)));
         float sunSide = 0.55 + 0.45 * dot(nrm, u.sunDir.xyz);
-        float3 amb = toLinear(u.hemiSky.rgb) * 0.55 + toLinear(u.sunColor.rgb) * u.sunDir.w * 0.42 * sunSide;
+        float3 amb = u.hemiSky.rgb * 0.55 + u.sunColor.rgb * u.sunDir.w * 0.42 * sunSide;
         col *= amb * (0.85 + 0.3 * nz);
         col = applyFog(col, in.world, u);
     }
@@ -628,7 +631,7 @@ vertex GrassOut grass_vertex(uint vid [[vertex_id]], uint iid [[instance_id]],
     }
     o.position = u.viewProj * float4(p, 1.0);
     o.world = p;
-    float3 green = mix(toLinear(u.grassA.rgb), toLinear(u.grassB.rgb), smoothstep(0.3, 0.72, patch));
+    float3 green = mix(u.grassA.rgb, u.grassB.rgb, smoothstep(0.3, 0.72, patch));
     green = mix(green, g.tint.rgb, 0.25 + 0.3 * r2);
     o.color = green * (0.8 + r3 * 0.4);
     o.color = mix(o.color, o.color * float3(0.55, 0.5, 0.35), flatten * 0.6);       // crushed, browner
@@ -644,12 +647,12 @@ fragment float4 grass_fragment(GrassOut in [[stage_in]],
                                sampler shadowSampler [[sampler(0)]]) {
     float sh = shadowFactor(in.lightPos, shadowMap, shadowSampler, u.params.x, u.params.w);
     float3 base = in.color * mix(0.55, 1.15, in.tipness);
-    float3 sun = toLinear(u.sunColor.rgb) * u.sunDir.w * (0.55 + 0.25 * in.tipness) * sh;
-    float3 amb = toLinear(u.hemiSky.rgb) * 0.5;
+    float3 sun = u.sunColor.rgb * u.sunDir.w * (0.55 + 0.25 * in.tipness) * sh;
+    float3 amb = u.hemiSky.rgb * 0.5;
     float3 col = base * (sun + amb);
     // light shining through blade tips
     float3 v = normalize(in.world - u.cameraPos.xyz);
-    col += base * toLinear(u.sunColor.rgb) * pow(max(dot(v, u.sunDir.xyz), 0.0), 4.0) * in.tipness * 0.8 * sh;
+    col += base * u.sunColor.rgb * pow(max(dot(v, u.sunDir.xyz), 0.0), 4.0) * in.tipness * 0.8 * sh;
     col = applyFog(col, in.world, u);
     return float4(min(col, float3(8.0)), 1.0);
 }

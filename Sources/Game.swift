@@ -283,6 +283,16 @@ final class Game {
         replayPlaying = false
     }
 
+    /// A custom unit design was deleted. Its soldiers leave the field, the saved deployment and the
+    /// replay, and every later unit type id moves down by one to stay in step with the catalog.
+    func unitTypeRemoved(_ id: Int) {
+        exitReplay()
+        battle.refreshCatalog(removed: id)
+        deployment.removeAll { $0.kind == id }
+        for i in deployment.indices where deployment[i].kind > id { deployment[i].kind -= 1 }
+        recorder.unitTypeRemoved(id)
+    }
+
     func rebuildFromDeployment() {
         replayActive = false; liveSave = nil
         recorder.reset()

@@ -10,6 +10,7 @@ struct Uniforms {
     var camRight = float4(1, 0, 0, 0)
     var camUp = float4(0, 1, 0, 0)
     var sunDir = float4(0, 1, 0, 1)
+    // the colours from here down are stored in linear light (see Renderer.buildUniforms)
     var sunColor = float4(1, 1, 1, 1)
     var hemiSky = float4(0, 0, 0, 0)
     var hemiGround = float4(0, 0, 0, 0)
@@ -97,7 +98,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var terrainVB: MTLBuffer!
     private var terrainIB: MTLBuffer!
     private var terrainIndexCount = 0
-    private weak var builtTerrain: Terrain?
+    private var builtTerrain: Terrain?   // deliberately not weak: a weak reference slows every other use of the terrain
 
     // per-frame
     private let framesInFlight = 3
@@ -736,20 +737,22 @@ final class Renderer: NSObject, MTKViewDelegate {
         u.camRight = float4(right.x, right.y, right.z, 0)
         u.camUp = float4(up.x, up.y, up.z, 0)
         u.sunDir = float4(sun.x, sun.y, sun.z, look.sunIntensity)
-        func f4(_ v: float3, _ w: Float = 0) -> float4 { float4(v.x, v.y, v.z, w) }
-        u.sunColor = f4(look.sunColor)
-        u.hemiSky = f4(look.hemiSky)
-        u.hemiGround = f4(look.hemiGround)
-        u.fogColor = f4(look.fog, look.fogDensity * 0.55)
-        u.skyTop = f4(look.skyTop)
-        u.skyHorizon = f4(look.skyHorizon)
-        u.grassA = f4(look.grassA)
-        u.grassB = f4(look.grassB)
-        u.dirt = f4(look.dirt)
-        u.rock = f4(look.rock)
-        u.accent = f4(look.accent)
-        u.team0 = f4(teamColors[0])
-        u.team1 = f4(teamColors[1])
+        // Colours are converted to linear light here, once per frame, instead of by the shaders for
+        // every pixel (same formula as toLinear() in Shaders.metal).
+        func lin(_ v: float3, _ w: Float = 0) -> float4 { float4(powf(max(v.x, 0), 2.2), powf(max(v.y, 0), 2.2), powf(max(v.z, 0), 2.2), w) }
+        u.sunColor = lin(look.sunColor)
+        u.hemiSky = lin(look.hemiSky)
+        u.hemiGround = lin(look.hemiGround)
+        u.fogColor = lin(look.fog, look.fogDensity * 0.55)
+        u.skyTop = lin(look.skyTop)
+        u.skyHorizon = lin(look.skyHorizon)
+        u.grassA = lin(look.grassA)
+        u.grassB = lin(look.grassB)
+        u.dirt = lin(look.dirt)
+        u.rock = lin(look.rock)
+        u.accent = lin(look.accent)
+        u.team0 = lin(teamColors[0])
+        u.team1 = lin(teamColors[1])
         u.params = float4(1 / Float(shadowSize), Float(game.terrain.style.rawValue), Terrain.battleHalf, Float(quality.shadowTaps))
         return u
     }
